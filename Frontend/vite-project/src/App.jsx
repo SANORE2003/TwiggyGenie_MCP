@@ -1,0 +1,94 @@
+import { useLayoutEffect } from 'react'
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom'
+import AddressModal from './components/AddressModal.jsx'
+import Cart from './components/Cart.jsx'
+import Checkout from './components/Checkout.jsx'
+import GenieChat from './components/GenieChat.jsx'
+import Home from './components/Home.jsx'
+import Landing from './components/Landing.jsx'
+import Login from './components/Login.jsx'
+import OrderConfirmation from './components/OrderConfirmation.jsx'
+import Register from './components/Register.jsx'
+import Spinner from './components/Spinner.jsx'
+import { AddressProvider } from './context/AddressContext.jsx'
+import { AuthProvider } from './context/AuthContext.jsx'
+import { CartProvider } from './context/CartContext.jsx'
+import { CatalogProvider } from './context/CatalogContext.jsx'
+import { useAuth } from './context/useAuth.js'
+
+/** Every route change starts at the top of the new page. */
+function ScrollToTop() {
+  const { pathname } = useLocation()
+
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [pathname])
+
+  return null
+}
+
+function HomeRoute() {
+  const { user, initializing } = useAuth()
+
+  if (initializing) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#fffaf5]">
+        <Spinner className="h-8 w-8 text-orange-500" />
+      </div>
+    )
+  }
+
+  // Guests see the marketing landing page; logged-in users get the ordering dashboard.
+  return user ? <Home /> : <Landing />
+}
+
+const GENIE_PATHS = {
+  landing: '/',
+  home: '/',
+  cart: '/cart',
+  login: '/login',
+  register: '/register',
+}
+
+/** Lets the chatbot change pages. */
+function GenieBridge() {
+  const navigate = useNavigate()
+
+  return <GenieChat onNavigate={(page) => navigate(GENIE_PATHS[page] ?? '/')} />
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <ScrollToTop />
+      <AuthProvider>
+        <AddressProvider>
+          <CatalogProvider>
+            <CartProvider>
+              <Routes>
+                <Route path="/" element={<HomeRoute />} />
+                <Route path="/cart" element={<Cart />} />
+                <Route path="/checkout" element={<Checkout />} />
+                <Route path="/orders/:orderId" element={<OrderConfirmation />} />
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+              <GenieBridge />
+              <AddressModal />
+            </CartProvider>
+          </CatalogProvider>
+        </AddressProvider>
+      </AuthProvider>
+    </BrowserRouter>
+  )
+}
+
+export default App

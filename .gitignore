@@ -1,0 +1,27 @@
+# Dependencies / virtual environments
+Backend/venv/
+MCP/venv/
+Frontend/vite-project/node_modules/
+
+# Build output
+Frontend/vite-project/dist/
+Frontend/vite-project/dist-ssr/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Environment files & secrets — never commit real credentials
+.env
+.env.*
+!.env.example
+keys.txt
+
+# Local tooling / editor / OS
+.agents/
+skills-lock.json
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
