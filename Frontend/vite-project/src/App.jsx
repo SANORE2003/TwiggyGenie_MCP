@@ -50,6 +50,27 @@ function HomeRoute() {
   return user ? <Home /> : <Landing />
 }
 
+/** Cart, checkout and ordering stay locked until the profile is complete. */
+function RequireCompleteProfile({ children }) {
+  const { user, initializing } = useAuth()
+
+  if (initializing) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#fffaf5]">
+        <Spinner className="h-8 w-8 text-orange-500" />
+      </div>
+    )
+  }
+  if (!user) {
+    return <Navigate to="/login" replace />
+  }
+  if (!user.profile_complete) {
+    // Home shows the profile-completion prompt for incomplete profiles.
+    return <Navigate to="/" replace />
+  }
+  return children
+}
+
 const GENIE_PATHS = {
   landing: '/',
   home: '/',
@@ -82,8 +103,8 @@ function App() {
             <CartProvider>
               <Routes>
                 <Route path="/" element={<HomeRoute />} />
-                <Route path="/cart" element={<Cart />} />
-                <Route path="/checkout" element={<Checkout />} />
+                <Route path="/cart" element={<RequireCompleteProfile><Cart /></RequireCompleteProfile>} />
+                <Route path="/checkout" element={<RequireCompleteProfile><Checkout /></RequireCompleteProfile>} />
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/orders/:orderId" element={<OrderConfirmation />} />
                 <Route path="/login" element={<Login />} />

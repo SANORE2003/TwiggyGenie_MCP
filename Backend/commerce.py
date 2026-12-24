@@ -668,7 +668,10 @@ def preview():
     now = datetime.now(timezone.utc)
     confirmation_id = uuid.uuid4().hex
     db = get_db()
-    db.confirmations.delete_many({"user_id": user["_id"]})  # one live preview per user
+    # Never delete other live previews for this user. Checkout and the Genie
+    # (and React StrictMode's double effects) can request previews at the same
+    # time; every confirmation_id stays valid until it is used or expires.
+    db.confirmations.delete_many({"user_id": user["_id"], "expires_at": {"$lte": now}})
     db.confirmations.insert_one(
         {
             "_id": confirmation_id,

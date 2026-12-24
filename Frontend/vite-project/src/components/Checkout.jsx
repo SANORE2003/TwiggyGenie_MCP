@@ -34,6 +34,22 @@ const PAYMENT_METHODS = [
   },
 ]
 
+// Share one in-flight preview per (user, cart, high-value flag). React
+// StrictMode mounts effects twice in development; without this the two
+// requests raced and could hand the button a confirmation id the other
+// request had just replaced, so "Place order" failed as "already used".
+const inflightPreviews = new Map()
+
+function requestPreview(token, payload, key) {
+  const cacheKey = `${token}:${key}:${payload.confirm_high_value === true ? 'hv' : 'std'}`
+  if (inflightPreviews.has(cacheKey)) return inflightPreviews.get(cacheKey)
+  const promise = previewOrder(token, payload).finally(() => {
+    if (inflightPreviews.get(cacheKey) === promise) inflightPreviews.delete(cacheKey)
+  })
+  inflightPreviews.set(cacheKey, promise)
+  return promise
+}
+
 function ArrowLeftIcon({ className = 'h-4 w-4' }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
@@ -94,9 +110,11 @@ export default function Checkout() {
   useEffect(() => {
     if (!token || items.length === 0 || catalogLoading) return undefined
     let cancelled = false
-    previewOrder(token, {
-      items: items.map((item) => ({ id: item.id, qty: item.qty })),
-    })
+    requestPreview(
+      token,
+      { items: items.map((item) => ({ id: item.id, qty: item.qty })) },
+      itemsKey,
+    )
       .then((data) => {
         if (cancelled) return
         setPreview(data)
@@ -176,7 +194,6 @@ export default function Checkout() {
       return
     }
 
-    // Above ₹2,000 the first click only asks for a second, explicit confirmation.
     if (needsHighValueConfirm && !highValueAcknowledged) {
       setAckKey(itemsKey)
       setError('')
@@ -187,49 +204,40 @@ export default function Checkout() {
     setPlacing(true)
 
     try {
-      const orderItems = items.map((item) => ({ id: item.id, qty: item.qty }))
-      let pv = livePreview
-      if (!pv) {
-        pv = await previewOrder(token, { items: orderItems })
+      const payload = { items: items.map((item) => ({ id: item.id, qty: item.qty })) }
+      if (needsHighValueConfirm) payload.confirm_high_value = true
+
+      // Always get a fresh, unused confirmation id
+      const pv = await requestPreview(token, payload, itemsKey)
+      setPreviewError(null)
+
+      // Don't place the order if the user hasn't seen this total or confirmed it
+      const totalChanged = livePreview && pv.total !== livePreview.total
+      if (totalChanged || pv.requires_reconfirmation) {
         setPreview(pv)
         setPreviewKey(itemsKey)
+        setAckKey(null)
+        setError(totalChanged ? `Your total is now ₹${pv.total}. Please review and try again.` : '')
+        setPlacing(false)
+        return
       }
-      if (pv.requires_reconfirmation) {
-        // Fresh preview with an explicit high-value confirmation -> usable id.
-        pv = await previewOrder(token, {
-          items: orderItems,
-          confirm_high_value: true,
-        })
-      }
-      if (!pv?.confirmation_id || pv.requires_reconfirmation) {
+
+      if (!pv.confirmation_id) {
         throw new Error('Could not get an order confirmation. Please try again.')
       }
 
+      const { label, line1, line2, landmark, city, state, pincode, phone, formatted, lat, lng } =
+        selectedAddress
+
       const data = await createOrder(token, {
         confirmation_id: pv.confirmation_id,
-        address: {
-          label: selectedAddress.label,
-          line1: selectedAddress.line1,
-          line2: selectedAddress.line2,
-          landmark: selectedAddress.landmark,
-          city: selectedAddress.city,
-          state: selectedAddress.state,
-          pincode: selectedAddress.pincode,
-          phone: selectedAddress.phone,
-          formatted: selectedAddress.formatted,
-        },
-        delivery_location: {
-          lat: selectedAddress.lat,
-          lng: selectedAddress.lng,
-        },
+        address: { label, line1, line2, landmark, city, state, pincode, phone, formatted },
+        delivery_location: { lat, lng },
         payment_method: payment,
       })
 
       clearCart()
-      navigate(`/orders/${data.order.id}`, {
-        replace: true,
-        state: { order: data.order },
-      })
+      navigate(`/orders/${data.order.id}`, { replace: true, state: { order: data.order } })
     } catch (err) {
       setError(err.message || 'Could not place your order. Please try again.')
       setAckKey(null)
@@ -239,7 +247,7 @@ export default function Checkout() {
       setPlacing(false)
     }
   }
-
+  
   return (
     <div className="min-h-screen bg-[#fffaf5] text-stone-800 selection:bg-orange-200 selection:text-stone-900">
       {/* Navbar */}

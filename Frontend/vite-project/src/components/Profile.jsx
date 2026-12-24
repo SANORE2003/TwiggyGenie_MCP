@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { CITY_NAMES, getCityCenter } from '../data/catalogMeta.js'
 import { useAddress } from '../context/useAddress.js'
 import { useAuth } from '../context/useAuth.js'
+import { PROFILE_FIELD_LABELS, missingProfileFields } from '../lib/profileStatus.js'
 import Spinner from './Spinner.jsx'
 
 const DIETS = [
@@ -55,6 +56,9 @@ function ProfileEditor({ user }) {
   const { updateProfile, logout } = useAuth()
   const { selectedAddress } = useAddress()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const onboarding = searchParams.get('onboarding') === '1'
+  const missingFields = missingProfileFields(user)
 
   const [form, setForm] = useState(() => ({
     name: user.name || '',
@@ -120,12 +124,19 @@ function ProfileEditor({ user }) {
     }
 
     let budget = null
-    if (String(form.budget).trim() !== '') {
-      budget = Number(form.budget)
-      if (!Number.isFinite(budget) || budget < 50 || budget > 1000000) {
-        setError('Budget must be between ₹50 and ₹10,00,000 (or leave it blank for no limit).')
-        return
-      }
+    if (String(form.budget).trim() === '') {
+      setError('Please set a default order budget (₹50 – ₹10,00,000). It is required to complete your profile.')
+      return
+    }
+    budget = Number(form.budget)
+    if (!Number.isFinite(budget) || budget < 50 || budget > 1000000) {
+      setError('Budget must be between ₹50 and ₹10,00,000.')
+      return
+    }
+
+    if (!String(form.address.line1).trim()) {
+      setError('Please add your default delivery address (flat / house / street) to complete your profile.')
+      return
     }
 
     const payload = {
@@ -180,7 +191,18 @@ function ProfileEditor({ user }) {
 
     setSaving(true)
     try {
-      await updateProfile(payload)
+      const updated = await updateProfile(payload)
+      if (!updated?.profile_complete) {
+        const stillMissing = missingProfileFields(updated)
+          .map((key) => PROFILE_FIELD_LABELS[key] || key)
+          .join(', ')
+        setError(`Profile saved, but it is still missing: ${stillMissing}.`)
+        return
+      }
+      if (onboarding) {
+        navigate('/', { replace: true })
+        return
+      }
       setSaved(true)
     } catch (err) {
       setError(err.message || 'Could not save your profile. Please try again.')
@@ -246,6 +268,27 @@ function ProfileEditor({ user }) {
           </span>
         </div>
 
+        {!user.profile_complete && (
+          <div className="mt-6 flex flex-col gap-3 rounded-2xl border border-orange-200 bg-orange-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-bold text-orange-800">
+                🧾 One quick step before you can order
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-orange-700/90">
+                {missingFields.length > 0
+                  ? `Still needed: ${missingFields
+                      .map((key) => PROFILE_FIELD_LABELS[key] || key)
+                      .join(', ')}.`
+                  : 'Add your delivery address, diet, allergens and default order budget.'}{' '}
+                Save the form and ordering unlocks right away.
+              </p>
+            </div>
+            <span className="shrink-0 self-start rounded-full bg-white px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-orange-600 shadow-sm sm:self-center">
+              Profile incomplete
+            </span>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-8 grid items-start gap-6 lg:grid-cols-[1.15fr_0.85fr]">
           <div className="space-y-6">
             <section className="rounded-3xl border border-orange-100 bg-white p-5 shadow-[0_18px_40px_-24px_rgba(154,52,18,0.45)] sm:p-6">
@@ -286,7 +329,7 @@ function ProfileEditor({ user }) {
                 </div>
                 <div>
                   <label htmlFor="profile-budget" className={labelClass}>
-                    Default order budget (₹)
+                    Default order budget (₹) <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="profile-budget"
@@ -295,13 +338,13 @@ function ProfileEditor({ user }) {
                     max="1000000"
                     step="1"
                     inputMode="numeric"
-                    placeholder="No limit"
+                    placeholder="e.g. 500"
                     value={form.budget}
                     onChange={(event) => update('budget', event.target.value)}
                     className={inputClass}
                   />
                   <p className="mt-1 text-[11px] text-stone-400">
-                    Orders whose total exceeds this are blocked. Leave blank for no limit.
+                    Required. Orders whose total exceeds this are blocked (₹50 – ₹10,00,000).
                   </p>
                 </div>
                 <div>

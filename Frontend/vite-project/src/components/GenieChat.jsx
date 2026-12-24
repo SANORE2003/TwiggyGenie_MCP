@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
+import { isProfileComplete } from '../lib/profileStatus.js'
 import { agentChat, resetAgentSession } from '../lib/api.js'
 import { ArrowIcon } from './icons.jsx'
 
@@ -30,6 +31,15 @@ function greeting(user) {
       bot: true,
       text: 'Hi! I’m Twiggy Genie 🧞 Log in to chat and place an order — I’ll always show you the bill and wait for your yes before ordering.',
       action: { label: 'Log in to chat', page: 'login' },
+    }
+  }
+  if (!isProfileComplete(user)) {
+    const first = user.name?.trim().split(/\s+/)[0] || 'Foodie'
+    return {
+      id: `hello-${Date.now()}`,
+      bot: true,
+      text: `Hi ${first}! Before I can take an order, please complete your food profile — delivery address, diet, allergens and a default budget.`,
+      action: { label: 'Complete profile', page: 'profile' },
     }
   }
   const first = user.name?.trim().split(/\s+/)[0] || 'Foodie'
@@ -92,6 +102,15 @@ export default function GenieChat({ onNavigate }) {
         bot: true,
         text: 'Please log in so I can use your profile (diet, allergens, budget and delivery address) and place orders for you.',
         action: { label: 'Log in', page: 'login' },
+      })
+      return
+    }
+
+    if (!isProfileComplete(user)) {
+      push({
+        bot: true,
+        text: 'Please complete your food profile first — delivery address, diet, allergens and a default budget. I can start ordering as soon as that is saved.',
+        action: { label: 'Complete profile', page: 'profile' },
       })
       return
     }

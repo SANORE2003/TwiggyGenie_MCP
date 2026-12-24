@@ -101,8 +101,43 @@ def _clean_address(raw):
     return cleaned or None
 
 
+def _profile_missing_fields(user):
+    """Fields still missing before a user may place orders (M1 profile completion)."""
+    user = user or {}
+    missing = []
+
+    address = _clean_address(user.get("address"))
+    has_address = bool(
+        address
+        and (address.get("line1") or address.get("formatted") or "lat" in address)
+    )
+    if not has_address:
+        missing.append("address")
+
+    if user.get("diet") not in DIETS:
+        missing.append("diet")
+    if "allergens" not in user or user.get("allergens") is None:
+        missing.append("allergens")
+
+    budget = user.get("budget")
+    try:
+        has_budget = (
+            budget is not None
+            and not isinstance(budget, bool)
+            and math.isfinite(float(budget))
+            and MIN_BUDGET <= float(budget) <= MAX_BUDGET
+        )
+    except (TypeError, ValueError):
+        has_budget = False
+    if not has_budget:
+        missing.append("budget")
+
+    return missing
+
+
 def _public_user(user):
     address = _clean_address(user.get("address"))
+    missing = _profile_missing_fields(user)
     return {
         "id": str(user["_id"]),
         "name": user["name"],
@@ -112,6 +147,8 @@ def _public_user(user):
         "budget": user.get("budget"),
         "city": user.get("city") or (address or {}).get("city") or "",
         "address": address,
+        "profile_complete": not missing,
+        "missing_profile_fields": missing,
     }
 
 

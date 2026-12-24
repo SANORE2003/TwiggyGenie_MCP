@@ -22,8 +22,10 @@ import {
 } from './icons.jsx'
 import FoodImage from './FoodImage.jsx'
 import LocationChip from './LocationChip.jsx'
+import ProfileCompletionModal from './ProfileCompletionModal.jsx'
 import ScrollProgress from './ScrollProgress.jsx'
 import TiltCard from './TiltCard.jsx'
+import { isProfileComplete, missingProfileFields } from '../lib/profileStatus.js'
 
 const ScooterStage = lazy(() => import('./three/ScooterStage.jsx'))
 
@@ -157,6 +159,16 @@ export default function Home() {
     error: catalogError,
   } = useCatalog()
   const { selectedAddress, openAddressModal } = useAddress()
+
+  const profileComplete = isProfileComplete(user)
+  const missingFields = missingProfileFields(user)
+  const [profileGateOpen, setProfileGateOpen] = useState(true)
+
+  const requireProfile = () => {
+    if (profileComplete) return true
+    setProfileGateOpen(true)
+    return false
+  }
 
   const firstName = user?.name?.trim().split(/\s+/)[0] || 'Foodie'
   const deliveryCity = selectedAddress?.city || null
@@ -575,6 +587,21 @@ export default function Home() {
                 What are you craving today? Search thousands of dishes, filter by
                 veg or non-veg, and add your favourites to the cart.
               </p>
+
+              {!profileComplete && (
+                <div className="mt-5 flex max-w-xl flex-col gap-3 rounded-2xl border border-white/30 bg-white/15 px-4 py-3 text-sm backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+                  <span className="font-medium text-white/95">
+                    🧾 One quick step first — complete your food profile to start ordering.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setProfileGateOpen(true)}
+                    className="btn-press shrink-0 rounded-full bg-white px-4 py-1.5 text-xs font-bold text-orange-600 shadow-md transition hover:bg-orange-50"
+                  >
+                    Complete profile
+                  </button>
+                </div>
+              )}
 
               {/* Search */}
               <div
@@ -1102,7 +1129,10 @@ export default function Home() {
                               </p>
                               <button
                                 type="button"
-                                onClick={() => addItem(dish.id)}
+                                onClick={() => {
+                                  if (!requireProfile()) return
+                                  addItem(dish.id)
+                                }}
                                 aria-label={`Add ${dish.name} to cart`}
                                 className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition ${
                                   qty > 0
@@ -1293,6 +1323,12 @@ export default function Home() {
           </p>
         </div>
       </footer>
+
+      <ProfileCompletionModal
+        open={!profileComplete && profileGateOpen}
+        onClose={() => setProfileGateOpen(false)}
+        missing={missingFields}
+      />
     </div>
   )
 }
