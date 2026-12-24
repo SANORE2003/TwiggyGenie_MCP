@@ -656,7 +656,8 @@ def preview():
         return _error(*problem)
 
     pricing = _priced(items)
-    if over_budget(pricing["total"], user):
+    confirm_over_budget = data.get("confirm_over_budget") is True
+    if over_budget(pricing["total"], user) and not confirm_over_budget:
         return _error(
             f"That would exceed your budget of {user['budget']}.", 409
         )
@@ -680,6 +681,7 @@ def preview():
             "total": pricing["total"],
             "high_value": high_value,
             "high_value_confirmed": high_value_confirmed,
+            "over_budget_confirmed": confirm_over_budget,
             "expires_at": now + timedelta(minutes=10),
             "created_at": now,
         }
@@ -726,7 +728,7 @@ def consume_confirmation(confirmation_id):
         raise ConfirmationError(
             "Confirmation expired or already used. Preview the order again.", 409
         )
-    return consumed["items"]
+    return consumed["items"], bool(consumed.get("over_budget_confirmed"))
 
 
 @commerce_bp.post("/orders/<order_id>/cancel")

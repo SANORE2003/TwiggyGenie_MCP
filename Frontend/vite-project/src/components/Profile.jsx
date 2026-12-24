@@ -123,7 +123,7 @@ function ProfileEditor({ user }) {
       return
     }
 
-    let budget = null
+    let budget
     if (String(form.budget).trim() === '') {
       setError('Please set a default order budget (₹50 – ₹10,00,000). It is required to complete your profile.')
       return

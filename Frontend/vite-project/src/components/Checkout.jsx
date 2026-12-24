@@ -34,14 +34,14 @@ const PAYMENT_METHODS = [
   },
 ]
 
-// Share one in-flight preview per (user, cart, high-value flag). React
+// Share one in-flight preview per (user, cart, approval flags). React
 // StrictMode mounts effects twice in development; without this the two
 // requests raced and could hand the button a confirmation id the other
 // request had just replaced, so "Place order" failed as "already used".
 const inflightPreviews = new Map()
 
 function requestPreview(token, payload, key) {
-  const cacheKey = `${token}:${key}:${payload.confirm_high_value === true ? 'hv' : 'std'}`
+  const cacheKey = `${token}:${key}:${payload.confirm_high_value === true ? 'hv' : 'std'}:${payload.confirm_over_budget === true ? 'ob' : 'std'}`
   if (inflightPreviews.has(cacheKey)) return inflightPreviews.get(cacheKey)
   const promise = previewOrder(token, payload).finally(() => {
     if (inflightPreviews.get(cacheKey) === promise) inflightPreviews.delete(cacheKey)
@@ -84,6 +84,47 @@ function CheckIcon({ className = 'h-3.5 w-3.5' }) {
   )
 }
 
+function ConfirmDialog({ title, message, onCancel, onConfirm }) {
+  return (
+    <div
+      className="fixed inset-0 z-[100] grid place-items-center bg-black/50 px-4"
+      onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        aria-describedby="confirm-message"
+        className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl"
+      >
+        <h2 id="confirm-title" className="text-lg font-bold text-stone-900">
+          {title}
+        </h2>
+        <p id="confirm-message" className="mt-2 text-sm text-stone-600">
+          {message}
+        </p>
+        <div className="mt-6 flex gap-3">
+          <button
+            type="button"
+            autoFocus
+            onClick={onCancel}
+            className="flex-1 rounded-xl border border-stone-200 py-3 text-sm font-bold text-stone-600 transition hover:bg-stone-50"
+          >
+            Stop
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="flex-1 rounded-xl bg-orange-500 py-3 text-sm font-bold text-white transition hover:bg-orange-600"
+          >
+            Continue
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function Checkout() {
   const { user, token, initializing } = useAuth()
   const { items, totalItems, subtotal, clearCart } = useCart()
@@ -97,7 +138,7 @@ export default function Checkout() {
   const [preview, setPreview] = useState(null)
   const [previewKey, setPreviewKey] = useState('')
   const [previewError, setPreviewError] = useState(null)
-  const [ackKey, setAckKey] = useState(null)
+  const [dialog, setDialog] = useState(null)
   const [previewNonce, setPreviewNonce] = useState(0)
 
   const itemsKey = useMemo(
@@ -166,7 +207,6 @@ export default function Checkout() {
   const taxes = livePreview?.taxes ?? localTaxes
   const total = livePreview?.total ?? subtotal + localDeliveryFee + localTaxes
   const needsHighValueConfirm = Boolean(livePreview?.requires_reconfirmation)
-  const highValueAcknowledged = ackKey === itemsKey
   const previewErrorText = previewError?.key === itemsKey ? previewError.message : ''
   const previewLoading =
     Boolean(token) &&
@@ -180,7 +220,7 @@ export default function Checkout() {
     Math.round((billSubtotal / FREE_DELIVERY_THRESHOLD) * 100),
   )
 
-  const handlePlaceOrder = async () => {
+  const handlePlaceOrder = async ({ overBudgetOk = false, highValueOk = false } = {}) => {
     if (placing || items.length === 0) return
 
     if (!token) {
@@ -194,31 +234,44 @@ export default function Checkout() {
       return
     }
 
-    if (needsHighValueConfirm && !highValueAcknowledged) {
-      setAckKey(itemsKey)
-      setError('')
-      return
-    }
-
+    setDialog(null)
     setError('')
     setPlacing(true)
 
+    const askHighValue = (amount) => {
+      setDialog({
+        title: 'High order value',
+        message: `Your total is ₹${amount}. Do you want to continue to payment?`,
+        approvals: { overBudgetOk, highValueOk: true },
+      })
+      setPlacing(false)
+    }
+
     try {
+      if (needsHighValueConfirm && !highValueOk) {
+        askHighValue(total)
+        return
+      }
+
       const payload = { items: items.map((item) => ({ id: item.id, qty: item.qty })) }
-      if (needsHighValueConfirm) payload.confirm_high_value = true
+      if (highValueOk) payload.confirm_high_value = true
+      if (overBudgetOk) payload.confirm_over_budget = true
 
       // Always get a fresh, unused confirmation id
       const pv = await requestPreview(token, payload, itemsKey)
       setPreviewError(null)
 
-      // Don't place the order if the user hasn't seen this total or confirmed it
-      const totalChanged = livePreview && pv.total !== livePreview.total
-      if (totalChanged || pv.requires_reconfirmation) {
+      // Don't place the order if the user hasn't seen this total
+      if (livePreview && pv.total !== livePreview.total) {
         setPreview(pv)
         setPreviewKey(itemsKey)
-        setAckKey(null)
-        setError(totalChanged ? `Your total is now ₹${pv.total}. Please review and try again.` : '')
+        setError(`Your total is now ₹${pv.total}. Please review and try again.`)
         setPlacing(false)
+        return
+      }
+
+      if (pv.requires_reconfirmation) {
+        askHighValue(pv.total)
         return
       }
 
@@ -239,15 +292,22 @@ export default function Checkout() {
       clearCart()
       navigate(`/orders/${data.order.id}`, { replace: true, state: { order: data.order } })
     } catch (err) {
-      setError(err.message || 'Could not place your order. Please try again.')
-      setAckKey(null)
-      setPreview(null)
-      setPreviewKey('')
-      setPreviewNonce((value) => value + 1)
+      if (!overBudgetOk && /exceed your budget/i.test(err.message)) {
+        setDialog({
+          title: 'Over your budget',
+          message: `${err.message} Your total is ₹${total}. Continue anyway?`,
+          approvals: { overBudgetOk: true, highValueOk },
+        })
+      } else {
+        setError(err.message || 'Could not place your order. Please try again.')
+        setPreview(null)
+        setPreviewKey('')
+        setPreviewNonce((value) => value + 1)
+      }
       setPlacing(false)
     }
   }
-  
+
   return (
     <div className="min-h-screen bg-[#fffaf5] text-stone-800 selection:bg-orange-200 selection:text-stone-900">
       {/* Navbar */}
@@ -540,22 +600,6 @@ export default function Checkout() {
                   </div>
                 </div>
 
-                {needsHighValueConfirm && (
-                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium leading-relaxed text-amber-800">
-                    {highValueAcknowledged ? (
-                      <>
-                        This order is above ₹2,000. Click <strong>Yes, confirm order</strong> once
-                        more to place it.
-                      </>
-                    ) : (
-                      <>
-                        This order total is above ₹2,000. You&apos;ll be asked to confirm once more
-                        before it is placed.
-                      </>
-                    )}
-                  </div>
-                )}
-
                 {shownError && (
                   <div
                     role="alert"
@@ -567,7 +611,7 @@ export default function Checkout() {
 
                 <button
                   type="button"
-                  onClick={handlePlaceOrder}
+                  onClick={() => handlePlaceOrder()}
                   disabled={placing || previewLoading}
                   className="btn-3d mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-linear-to-r from-orange-500 to-rose-500 px-5 py-4 text-sm font-bold text-white shadow-lg shadow-orange-500/25 transition hover:from-orange-600 hover:to-rose-600 disabled:cursor-not-allowed disabled:opacity-70"
                 >
@@ -581,18 +625,6 @@ export default function Checkout() {
                       <Spinner />
                       Fetching live total…
                     </>
-                  ) : needsHighValueConfirm ? (
-                    highValueAcknowledged ? (
-                      <>
-                        Yes, confirm order · ₹{total}
-                        <span aria-hidden="true">→</span>
-                      </>
-                    ) : (
-                      <>
-                        Review &amp; confirm · ₹{total}
-                        <span aria-hidden="true">→</span>
-                      </>
-                    )
                   ) : (
                     <>
                       Place order · ₹{total}
@@ -620,6 +652,15 @@ export default function Checkout() {
           </div>
         )}
       </main>
+
+      {dialog && (
+        <ConfirmDialog
+          title={dialog.title}
+          message={dialog.message}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => handlePlaceOrder(dialog.approvals)}
+        />
+      )}
     </div>
   )
 }

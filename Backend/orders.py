@@ -190,7 +190,7 @@ def create_order():
     from commerce import ConfirmationError, consume_confirmation
 
     try:
-        confirmed_items = consume_confirmation(raw_confirmation)
+        confirmed_items, over_budget_confirmed = consume_confirmation(raw_confirmation)
     except ConfirmationError as exc:
         return _error(exc.message, exc.status)
 
@@ -251,7 +251,7 @@ def create_order():
     delivery_fee = 0 if subtotal >= FREE_DELIVERY_THRESHOLD else DELIVERY_FEE
     taxes = math.floor(subtotal * TAX_RATE + 0.5)  # same as JS Math.round
     total = subtotal + delivery_fee + taxes
-    if over_budget(total, g.current_user):
+    if over_budget(total, g.current_user) and not over_budget_confirmed:
         return _error(f"That would exceed your budget of {g.current_user['budget']}.", 409)
     # Orders above HIGH_VALUE_LIMIT were already checked by consume_confirmation:
     # an unconfirmed high-value preview raises ConfirmationError before we get here.

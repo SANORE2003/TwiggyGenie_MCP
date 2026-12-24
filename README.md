@@ -156,7 +156,7 @@ Follow-ups work on a pending preview, e.g. “make it two” adjusts quantities 
 | --- | --- |
 | Diet (`veg`, `jain`, `eggetarian`, `nonveg`) | `guardrails.diet_ok` used by search, cart, preview and order placement; unknown veg types are treated as non-veg. |
 | Allergens (incl. aliases `wheat→gluten`, `milk/lactose→dairy`; `nut` matches peanut/tree nut) | `guardrails.has_allergen` in search/cart/preview/order; agent also extracts explicit “no peanuts / allergic to…” from the message. |
-| Profile budget | Cart add, preview and order placement reject orders above the saved budget with HTTP 409. |
+| Profile budget | Cart add, preview and order placement reject orders above the saved budget with HTTP 409. The checkout/agent flow can still place an over-budget order if the user explicitly confirms it via the preview `confirm_over_budget=true` flow (dialog: Continue / Stop). |
 | Confirmation before ordering | `place_order` requires a valid, unexpired, single-use `confirmation_id` created by `preview_order` (10-minute expiry, one live confirmation per user). |
 | Above ₹2,000 reconfirmation | First preview is marked `requires_reconfirmation`; a usable `confirmation_id` can only be created by a second preview with `confirm_high_value=true` after the user confirms again. |
 | Closed restaurants | Excluded from search; rejected by menu, add-to-cart, preview and order placement. |
