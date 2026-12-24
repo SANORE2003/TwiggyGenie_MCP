@@ -495,12 +495,16 @@ export default function Home() {
           <div className="flex items-center gap-2 sm:gap-3">
             <LocationChip className="hidden sm:inline-flex" />
 
-            <span className="hidden items-center gap-2 rounded-full border border-orange-100 bg-white py-1.5 pl-1.5 pr-3.5 text-xs font-semibold text-stone-700 shadow-sm md:inline-flex">
+            <Link
+              to="/profile"
+              title="Edit your food profile"
+              className="hidden items-center gap-2 rounded-full border border-orange-100 bg-white py-1.5 pl-1.5 pr-3.5 text-xs font-semibold text-stone-700 shadow-sm transition hover:border-orange-300 hover:text-orange-600 md:inline-flex"
+            >
               <span className="grid h-7 w-7 place-items-center rounded-full bg-linear-to-br from-orange-500 to-rose-500 text-xs font-bold text-white">
                 {firstName.charAt(0).toUpperCase()}
               </span>
               Hi, {firstName}
-            </span>
+            </Link>
 
             <button
               type="button"

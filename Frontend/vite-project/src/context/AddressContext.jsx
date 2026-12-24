@@ -170,7 +170,7 @@ function browserLocation() {
 }
 
 export function AddressProvider({ children }) {
-  const { user } = useAuth()
+  const { user, updateProfile } = useAuth()
   const [stored, setStored] = useState(readStored)
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -253,8 +253,114 @@ export function AddressProvider({ children }) {
       }
     })
 
+    // Keep the account profile's delivery address in sync with the address
+    // book so the Genie and orders placed on other devices use the same one.
+    if (updateProfile && user) {
+      const profileAddress = user.address || {}
+      const sameAsProfile =
+        profileAddress.line1 === saved.line1 &&
+        (profileAddress.pincode || '') === (saved.pincode || '') &&
+        (profileAddress.city || '') === (saved.city || '')
+      if (!sameAsProfile) {
+        try {
+          await updateProfile({
+            city: saved.city,
+            address: {
+              label: saved.label,
+              line1: saved.line1,
+              line2: saved.line2,
+              landmark: saved.landmark,
+              city: saved.city,
+              state: saved.state,
+              pincode: saved.pincode,
+              phone: saved.phone,
+              formatted: saved.formatted,
+              lat: saved.lat,
+              lng: saved.lng,
+            },
+          })
+        } catch {
+          /* local address book still works if profile sync fails */
+        }
+      }
+    }
+
     return saved
-  }, [])
+  }, [updateProfile, user])
+
+  // Pull the saved profile address into the local address book (and select it)
+  // whenever a logged-in user has one on the server.
+  useEffect(() => {
+    const profile = user?.address
+    if (!user || !profile || typeof profile !== 'object' || !profile.line1) return
+
+    // Sync the server profile address into the localStorage-backed book.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setStored((prev) => {
+      const incoming = {
+        id: 'profile_address',
+        label: profile.label || 'Home',
+        line1: String(profile.line1 || 'Address'),
+        line2: profile.line2 || '',
+        landmark: profile.landmark || '',
+        city: profile.city || 'Bengaluru',
+        state: profile.state || '',
+        pincode: profile.pincode || '',
+        phone: profile.phone || '',
+        formatted:
+          profile.formatted ||
+          [profile.line1, profile.line2, profile.city, profile.state, profile.pincode]
+            .filter(Boolean)
+            .join(', '),
+        lat: profile.lat,
+        lng: profile.lng,
+        source: 'profile',
+      }
+      const index = prev.addresses.findIndex((a) => a.id === 'profile_address')
+      if (index >= 0) {
+        const existing = prev.addresses[index]
+        const same = ['label', 'line1', 'line2', 'landmark', 'city', 'state', 'pincode', 'phone'].every(
+          (key) => (existing[key] || '') === (incoming[key] || ''),
+        )
+        if (same) return prev
+        const duplicateElsewhere = prev.addresses.some(
+          (a, i) =>
+            i !== index &&
+            a.line1 === incoming.line1 &&
+            (a.pincode || '') === incoming.pincode &&
+            (a.city || '') === incoming.city,
+        )
+        if (duplicateElsewhere) {
+          const addresses = prev.addresses.filter((_, i) => i !== index)
+          return {
+            addresses,
+            selectedId:
+              prev.selectedId === 'profile_address'
+                ? addresses[0]?.id ?? null
+                : prev.selectedId,
+          }
+        }
+        return {
+          addresses: prev.addresses.map((a, i) => (i === index ? incoming : a)),
+          selectedId:
+            prev.selectedId === 'profile_address'
+              ? 'profile_address'
+              : prev.selectedId || 'profile_address',
+        }
+      }
+      const duplicate = prev.addresses.some(
+        (a) =>
+          a.line1 === incoming.line1 &&
+          (a.pincode || '') === incoming.pincode &&
+          (a.city || '') === incoming.city,
+      )
+      if (duplicate) return prev
+      return {
+        addresses: [...prev.addresses, incoming],
+        selectedId: incoming.id,
+      }
+    })
+  }, [user])
 
   const deleteAddress = useCallback((id) => {
     setStored((prev) => {

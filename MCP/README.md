@@ -7,12 +7,14 @@ you set an `Authorization` header can connect to it and use Twiggy's ordering to
 ## 1. Run the stack
 
 ```powershell
-# terminal 1 – Commerce API (needs MongoDB)
+# terminal 1 — Commerce API (needs MongoDB)
 cd Backend
+Copy-Item .env.example .env   # set secrets (Backend/.env is git-ignored)
 .\venv\Scripts\python.exe app.py
 
-# terminal 2 – MCP server
+# terminal 2 — MCP server
 cd MCP
+Copy-Item .env.example .env   # JWT_SECRET_KEY must match Backend/.env
 .\venv\Scripts\python.exe server.py
 ```
 
@@ -126,27 +128,34 @@ server uses static per-user bearer tokens.
 > "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian."
 
 The assistant calls `search_restaurants` → `get_menu` → `add_to_cart` → `view_cart`
-→ `preview_order`, shows you the total, and only after you say yes calls
-`place_order` with the preview's `confirmation_id`.
+→ `preview_order`, shows you the items and total, and only after you say yes calls
+`place_order` with the preview's `confirmation_id`. If the total is above ₹2,000,
+`preview_order` returns `requires_reconfirmation=true`: the assistant asks again,
+calls `preview_order(confirm_high_value=true)` only after your second yes, shows the
+fresh preview and waits for a final yes before `place_order`.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `search_restaurants` | Search dishes with diet, Jain, allergen, prep-time, price, spice and rating filters |
-| `get_menu` | One restaurant's menu, profile-filtered |
-| `add_to_cart` | Add a dish (blocked if it breaks the user's diet or contains an allergen) |
-| `view_cart` | Current cart and total |
-| `preview_order` | Prices the cart and returns a single-use, 10-minute `confirmation_id` |
-| `place_order` | Places the order; **requires** a valid `confirmation_id` from `preview_order` |
-| `track_order` | Current status of one of the user's orders |
-| `cancel_order` | Cancel an order that is still `placed` |
+| `search_restaurants` | Search open dishes with query + cuisine, veg/Jain, allergen, prep-time, delivery ETA (prep + travel), price, spice, rating, restaurant and sort filters; each dish includes `eta_minutes`, `travel_minutes`, `distance_km` |
+| `get_menu` | One open restaurant's menu, profile-filtered |
+| `add_to_cart` | Add a dish (blocked if it breaks the user's diet or contains an allergen, if the restaurant is closed, or if it exceeds the profile budget) |
+| `remove_from_cart` | Remove a dish line, or reduce its quantity |
+| `view_cart` | Current cart lines, subtotal, fees, taxes and total |
+| `preview_order` | Prices the cart and returns a single-use, 10-minute `confirmation_id`; above ₹2,000 returns `requires_reconfirmation=true` until re-run with `confirm_high_value=true` |
+| `place_order` | Places the order; **requires** a valid, unexpired `confirmation_id` from `preview_order` (and the second confirmation for high-value orders) |
+| `track_order` | Current status/lifecycle of one of the user's orders: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`) |
+| `cancel_order` | Cancel an order that is still `PLACED` |
+
+All tools have typed input **and** output schemas and run as the token's user.
 
 Safety enforced in code (not prompts): every request is scoped to the token's user,
 dishes that break the profile's diet or contain a profile allergen are rejected by
-the Commerce API, carts/orders above the profile budget are rejected, and restaurant
-`description` text is stripped from tool results so prompt injections hidden in the
-dataset never reach the assistant.
+the Commerce API, carts/orders above the profile budget are rejected, closed
+restaurants can't take orders, the >₹2,000 rule needs a second confirmed preview, and
+restaurant `description` text is stripped from tool results so prompt injections
+hidden in the dataset never reach the assistant.
 
 ## Hosting remotely
 

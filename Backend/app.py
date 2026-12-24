@@ -8,9 +8,11 @@ from flask_cors import CORS
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
+from agent import agent_bp
 from auth import auth_bp, ensure_user_indexes
-from commerce import commerce_bp 
+from commerce import commerce_bp
 from orders import ensure_order_indexes, orders_bp
+from simulator import ensure_simulator_indexes, start_simulator
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
@@ -50,8 +52,12 @@ def create_app():
     app.register_blueprint(auth_bp)
     app.register_blueprint(orders_bp)
     app.register_blueprint(commerce_bp)
+    app.register_blueprint(agent_bp)
     ensure_user_indexes(db)
     ensure_order_indexes(db)
+    ensure_simulator_indexes(db)
+    # Drives PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED.
+    start_simulator(db)
 
     @app.get("/api/health")
     def health():

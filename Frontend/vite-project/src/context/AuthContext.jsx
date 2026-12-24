@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ApiError, fetchCurrentUser, loginUser, registerUser } from '../lib/api.js'
+import {
+  ApiError,
+  fetchCurrentUser,
+  loginUser,
+  registerUser,
+  updateCurrentUser,
+} from '../lib/api.js'
 import { AuthContext } from './authContext.js'
 
 const STORAGE_KEY = 'twiggy_genie_auth'
@@ -78,6 +84,32 @@ export function AuthProvider({ children }) {
     persist(null)
   }, [persist])
 
+  // Update profile fields (diet, allergens, budget, address, ...) on the server
+  // and refresh the stored user so every screen sees the change.
+  const updateProfile = useCallback(
+    async (details) => {
+      const stored = readStoredAuth()
+      if (!stored?.token) throw new ApiError('Please log in again.', 401)
+      const data = await updateCurrentUser(stored.token, details)
+      persist({ token: stored.token, user: data.user })
+      return data.user
+    },
+    [persist],
+  )
+
+  const refreshProfile = useCallback(async () => {
+    const stored = readStoredAuth()
+    if (!stored?.token) return null
+    try {
+      const data = await fetchCurrentUser(stored.token)
+      persist({ token: stored.token, user: data.user })
+      return data.user
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) persist(null)
+      return null
+    }
+  }, [persist])
+
   const value = useMemo(
     () => ({
       user: auth?.user ?? null,
@@ -86,8 +118,10 @@ export function AuthProvider({ children }) {
       login,
       register,
       logout,
+      updateProfile,
+      refreshProfile,
     }),
-    [auth, initializing, login, register, logout],
+    [auth, initializing, login, register, logout, updateProfile, refreshProfile],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

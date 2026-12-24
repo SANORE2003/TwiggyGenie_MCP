@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAddress } from '../context/useAddress.js'
 import { useAuth } from '../context/useAuth.js'
 import { useCart } from '../context/useCart.js'
 import { useCatalog } from '../context/useCatalog.js'
-import { createOrder } from '../lib/api.js'
+import { createOrder, previewOrder } from '../lib/api.js'
 import FoodImage from './FoodImage.jsx'
 import LocationChip from './LocationChip.jsx'
 import Spinner from './Spinner.jsx'
@@ -78,6 +78,43 @@ export default function Checkout() {
   const [payment, setPayment] = useState('cod')
   const [placing, setPlacing] = useState(false)
   const [error, setError] = useState('')
+  const [preview, setPreview] = useState(null)
+  const [previewKey, setPreviewKey] = useState('')
+  const [previewError, setPreviewError] = useState(null)
+  const [ackKey, setAckKey] = useState(null)
+  const [previewNonce, setPreviewNonce] = useState(0)
+
+  const itemsKey = useMemo(
+    () => JSON.stringify(items.map((item) => [item.id, item.qty])),
+    [items],
+  )
+
+  // Price the cart on the server (authoritative totals, guardrail checks and a
+  // single-use confirmation id bound to this user). Re-run whenever the cart changes.
+  useEffect(() => {
+    if (!token || items.length === 0 || catalogLoading) return undefined
+    let cancelled = false
+    previewOrder(token, {
+      items: items.map((item) => ({ id: item.id, qty: item.qty })),
+    })
+      .then((data) => {
+        if (cancelled) return
+        setPreview(data)
+        setPreviewKey(itemsKey)
+        setPreviewError(null)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setPreviewError({
+          key: itemsKey,
+          message: err.message || 'Could not price your cart. Please try again.',
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, itemsKey, catalogLoading, previewNonce])
 
   if (initializing) {
     return (
@@ -102,14 +139,27 @@ export default function Checkout() {
     )
   }
 
-  const deliveryFee =
+  const localDeliveryFee =
     items.length === 0 ? 0 : subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_FEE
-  const taxes = Math.round(subtotal * TAX_RATE)
-  const total = subtotal + deliveryFee + taxes
-  const amountForFreeDelivery = Math.max(0, FREE_DELIVERY_THRESHOLD - subtotal)
+  const localTaxes = Math.round(subtotal * TAX_RATE)
+  const livePreview = preview && previewKey === itemsKey ? preview : null
+  const billSubtotal = livePreview?.subtotal ?? subtotal
+  const deliveryFee = livePreview?.delivery_fee ?? localDeliveryFee
+  const taxes = livePreview?.taxes ?? localTaxes
+  const total = livePreview?.total ?? subtotal + localDeliveryFee + localTaxes
+  const needsHighValueConfirm = Boolean(livePreview?.requires_reconfirmation)
+  const highValueAcknowledged = ackKey === itemsKey
+  const previewErrorText = previewError?.key === itemsKey ? previewError.message : ''
+  const previewLoading =
+    Boolean(token) &&
+    items.length > 0 &&
+    !livePreview &&
+    previewError?.key !== itemsKey
+  const shownError = error || previewErrorText
+  const amountForFreeDelivery = Math.max(0, FREE_DELIVERY_THRESHOLD - billSubtotal)
   const freeDeliveryProgress = Math.min(
     100,
-    Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100),
+    Math.round((billSubtotal / FREE_DELIVERY_THRESHOLD) * 100),
   )
 
   const handlePlaceOrder = async () => {
@@ -126,12 +176,37 @@ export default function Checkout() {
       return
     }
 
+    // Above ₹2,000 the first click only asks for a second, explicit confirmation.
+    if (needsHighValueConfirm && !highValueAcknowledged) {
+      setAckKey(itemsKey)
+      setError('')
+      return
+    }
+
     setError('')
     setPlacing(true)
 
     try {
+      const orderItems = items.map((item) => ({ id: item.id, qty: item.qty }))
+      let pv = livePreview
+      if (!pv) {
+        pv = await previewOrder(token, { items: orderItems })
+        setPreview(pv)
+        setPreviewKey(itemsKey)
+      }
+      if (pv.requires_reconfirmation) {
+        // Fresh preview with an explicit high-value confirmation -> usable id.
+        pv = await previewOrder(token, {
+          items: orderItems,
+          confirm_high_value: true,
+        })
+      }
+      if (!pv?.confirmation_id || pv.requires_reconfirmation) {
+        throw new Error('Could not get an order confirmation. Please try again.')
+      }
+
       const data = await createOrder(token, {
-        items: items.map((item) => ({ id: item.id, qty: item.qty })),
+        confirmation_id: pv.confirmation_id,
         address: {
           label: selectedAddress.label,
           line1: selectedAddress.line1,
@@ -157,6 +232,10 @@ export default function Checkout() {
       })
     } catch (err) {
       setError(err.message || 'Could not place your order. Please try again.')
+      setAckKey(null)
+      setPreview(null)
+      setPreviewKey('')
+      setPreviewNonce((value) => value + 1)
       setPlacing(false)
     }
   }
@@ -409,7 +488,7 @@ export default function Checkout() {
                 <dl className="mt-5 space-y-3 text-sm">
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-stone-500">Item total</dt>
-                    <dd className="font-semibold text-stone-900">₹{subtotal}</dd>
+                    <dd className="font-semibold text-stone-900">₹{billSubtotal}</dd>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-stone-500">Delivery fee</dt>
@@ -453,19 +532,35 @@ export default function Checkout() {
                   </div>
                 </div>
 
-                {error && (
+                {needsHighValueConfirm && (
+                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium leading-relaxed text-amber-800">
+                    {highValueAcknowledged ? (
+                      <>
+                        This order is above ₹2,000. Click <strong>Yes, confirm order</strong> once
+                        more to place it.
+                      </>
+                    ) : (
+                      <>
+                        This order total is above ₹2,000. You&apos;ll be asked to confirm once more
+                        before it is placed.
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {shownError && (
                   <div
                     role="alert"
                     className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium leading-relaxed text-red-600"
                   >
-                    {error}
+                    {shownError}
                   </div>
                 )}
 
                 <button
                   type="button"
                   onClick={handlePlaceOrder}
-                  disabled={placing}
+                  disabled={placing || previewLoading}
                   className="btn-3d mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-linear-to-r from-orange-500 to-rose-500 px-5 py-4 text-sm font-bold text-white shadow-lg shadow-orange-500/25 transition hover:from-orange-600 hover:to-rose-600 disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   {placing ? (
@@ -473,6 +568,23 @@ export default function Checkout() {
                       <Spinner />
                       Placing your order…
                     </>
+                  ) : previewLoading ? (
+                    <>
+                      <Spinner />
+                      Fetching live total…
+                    </>
+                  ) : needsHighValueConfirm ? (
+                    highValueAcknowledged ? (
+                      <>
+                        Yes, confirm order · ₹{total}
+                        <span aria-hidden="true">→</span>
+                      </>
+                    ) : (
+                      <>
+                        Review &amp; confirm · ₹{total}
+                        <span aria-hidden="true">→</span>
+                      </>
+                    )
                   ) : (
                     <>
                       Place order · ₹{total}

@@ -15,6 +15,7 @@ import Home from './components/Home.jsx'
 import Landing from './components/Landing.jsx'
 import Login from './components/Login.jsx'
 import OrderConfirmation from './components/OrderConfirmation.jsx'
+import Profile from './components/Profile.jsx'
 import Register from './components/Register.jsx'
 import Spinner from './components/Spinner.jsx'
 import { AddressProvider } from './context/AddressContext.jsx'
@@ -55,13 +56,20 @@ const GENIE_PATHS = {
   cart: '/cart',
   login: '/login',
   register: '/register',
+  profile: '/profile',
 }
 
-/** Lets the chatbot change pages. */
+/** Lets the chatbot change pages; remounts (fresh chat) when the user changes. */
 function GenieBridge() {
   const navigate = useNavigate()
+  const { token } = useAuth()
 
-  return <GenieChat onNavigate={(page) => navigate(GENIE_PATHS[page] ?? '/')} />
+  return (
+    <GenieChat
+      key={token || 'guest'}
+      onNavigate={(page) => navigate(GENIE_PATHS[page] ?? '/')}
+    />
+  )
 }
 
 function App() {
@@ -76,6 +84,7 @@ function App() {
                 <Route path="/" element={<HomeRoute />} />
                 <Route path="/cart" element={<Cart />} />
                 <Route path="/checkout" element={<Checkout />} />
+                <Route path="/profile" element={<Profile />} />
                 <Route path="/orders/:orderId" element={<OrderConfirmation />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />

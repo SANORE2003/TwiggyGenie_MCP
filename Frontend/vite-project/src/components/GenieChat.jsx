@@ -1,125 +1,127 @@
 import { useEffect, useRef, useState } from 'react'
-import { DISHES } from '../data/dishes'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/useAuth.js'
+import { agentChat, resetAgentSession } from '../lib/api.js'
 import { ArrowIcon } from './icons.jsx'
 
-// What the Genie says about each page. Edit to match your real screens.
-const PAGES = {
-  landing: 'Landing page: the introduction to TwiggyGenie.',
-  login: 'Login page: sign in with your account.',
-  register: 'Register page: create a new account.',
-  home: 'Home page: browse dishes, restaurants and prices.',
-  cart: 'Cart page: check your items before ordering.',
-}
-const TOUR = Object.keys(PAGES)
-const YES = /^(yes|y|ok|okay|confirm|sure)[.! ]*$/i
-const STOP = new Set('i me want to the a an some show find get with for in of and please food dish under below veg non'.split(' '))
-
 const CHIPS = [
-  { label: '🌿 Veg under ₹200', prompt: 'veg under 200' },
-  { label: '🍛 Biryani', prompt: 'biryani' },
-  { label: '🛒 Show cart', prompt: 'cart' },
-  { label: '✨ Tour', prompt: 'tour' },
+  { label: '🌿 Veg under ₹250', prompt: 'Order a veg dinner under ₹250' },
+  { label: '🍛 Chicken biryani', prompt: 'Chicken biryani for one' },
+  { label: '📦 Track my order', prompt: 'Where is my latest order?' },
+  { label: '💸 Office order', prompt: 'Order 10 paneer biryanis for the office' },
 ]
 
-function search(text) {
-  const t = text.toLowerCase()
-  const max = Number(t.match(/(?:under|below|less than|within)\D{0,4}(\d+)/)?.[1]) || Infinity
-  const diet = /non[- ]?veg/.test(t) ? 'nonveg' : /\bveg/.test(t) ? 'veg' : null
-  const hay = (d) => `${d.name} ${d.restaurant} ${d.city} ${d.category}`.toLowerCase()
-  const words = (t.match(/[a-z]+/g) || []).filter(
-    (w) => w.length > 2 && !STOP.has(w) && DISHES.some((d) => hay(d).includes(w)),
-  )
-  if (!words.length && !diet && max === Infinity) return null
-  return DISHES.filter(
-    (d) => d.price <= max && (!diet || d.diet === diet) && words.every((w) => hay(d).includes(w)),
-  ).sort((a, b) => b.rating - a.rating).slice(0, 4)
+const TOOL_LABELS = {
+  search_restaurants: 'Searched menu',
+  get_menu: 'Read menu',
+  add_to_cart: 'Added to cart',
+  remove_from_cart: 'Updated cart',
+  view_cart: 'Checked cart',
+  preview_order: 'Previewed bill',
+  place_order: 'Placed order',
+  track_order: 'Tracked order',
+  cancel_order: 'Cancelled order',
 }
 
-const line = (d) => `${d.name}, ${d.restaurant} (${d.city}), ₹${d.price}, rated ${d.rating}`
-const summary = (items) =>
-  items.map((i) => `${i.qty || i.quantity || 1} × ${i.name}, ₹${i.price}`).join('\n') +
-  `\nTotal: ₹${items.reduce((s, i) => s + i.price * (i.qty || i.quantity || 1), 0)}`
+function greeting(user) {
+  if (!user) {
+    return {
+      id: `hello-${Date.now()}`,
+      bot: true,
+      text: 'Hi! I’m Twiggy Genie 🧞 Log in to chat and place an order — I’ll always show you the bill and wait for your yes before ordering.',
+      action: { label: 'Log in to chat', page: 'login' },
+    }
+  }
+  const first = user.name?.trim().split(/\s+/)[0] || 'Foodie'
+  const diet = user.diet ? ` I’ll follow your ${user.diet} diet and saved allergens.` : ''
+  return {
+    id: `hello-${Date.now()}`,
+    bot: true,
+    text: `Hi ${first}! I’m Twiggy Genie 🧞 Tell me what you’re craving — for example "veg dinner under ₹300" or "order 10 paneer biryanis".${diet} I’ll always show the full bill and wait for your yes before placing anything.`,
+  }
+}
 
-export default function GenieChat({ onNavigate, cart = [], onAddToCart, onPlaceOrder }) {
+let msgSeq = 0
+const nextId = () => `m${Date.now()}-${(msgSeq += 1)}`
+
+export default function GenieChat({ onNavigate }) {
+  const { user, token } = useAuth()
+  const navigate = useNavigate()
+
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [msgs, setMsgs] = useState([
-    { bot: true, text: 'Hi! Tell me what you want to eat, like "veg under 200". You can also say "tour", "cart" or "login".' },
-  ])
-  const memory = useRef({ results: [], pending: null, tour: -1 })
+  const [msgs, setMsgs] = useState(() => [greeting(user)])
+  const [conversationId, setConversationId] = useState(null)
   const end = useRef(null)
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
-  }, [msgs, open])
+  }, [msgs, open, busy])
 
-  const say = (t, bot = true) => setMsgs((m) => [...m, { bot, text: t }])
-  const go = (page) => onNavigate?.(page)
+  const push = (message) => setMsgs((prev) => [...prev, { id: nextId(), ...message }])
 
-  function showCart(items) {
-    go('cart')
-    if (!items.length) return say('Cart page. Your cart is empty. What would you like to eat?')
-    memory.current.pending = { type: 'order' }
-    say(`Cart page. You have:\n${summary(items)}\n\nPlace this order? (yes / no)`)
+  const goToPage = (page) => {
+    setOpen(false)
+    if (onNavigate) onNavigate(page)
   }
 
-  async function reply(input) {
-    const mem = memory.current
-    const t = input.toLowerCase()
-    const pending = mem.pending
-    mem.pending = null // only an immediate "yes" confirms
-
-    if (pending && YES.test(t)) {
-      if (pending.type === 'add') {
-        if (!onAddToCart) return say("I can't add to the cart yet. It isn't connected.")
-        await onAddToCart(pending.dish)
-        return showCart([...cart, pending.dish])
+  const startNewChat = async () => {
+    if (busy) return
+    const previous = conversationId
+    setConversationId(null)
+    setMsgs([greeting(user)])
+    setText('')
+    if (token && previous) {
+      try {
+        await resetAgentSession(token, previous)
+      } catch {
+        /* starting a fresh local conversation still works */
       }
-      if (!onPlaceOrder) return say("I can't place orders yet. Please use the button on the Cart page.")
-      await onPlaceOrder()
-      return say('Your order is placed.')
     }
-    if (/^(no|nope|cancel|stop)\b/.test(t)) {
-      mem.tour = -1
-      return say('Okay, nothing was changed. What next?')
-    }
-    if (/tour|^next\b/.test(t)) {
-      mem.tour = t.includes('tour') ? 0 : mem.tour + 1
-      const page = TOUR[mem.tour]
-      if (!page) return say('That was the last page. What would you like to eat?')
-      go(page)
-      return say(`${PAGES[page]}\n\nSay "next" to continue or "stop".`)
-    }
-    const pick = mem.results[Number(t.trim()) - 1]
-    if (pick) {
-      mem.pending = { type: 'add', dish: pick }
-      return say(`${line(pick)}. Ready in about ${pick.prepMinutes} min.\n\nAdd it to your cart? (yes / no)`)
-    }
-    if (/cart|checkout|place.*order/.test(t)) return showCart(cart)
-    const page = TOUR.find((p) => t.includes(p))
-    if (page) {
-      go(page)
-      return say(PAGES[page])
-    }
-    const found = search(t)
-    if (!found) return say('I didn\'t get that. Try "biryani in Delhi", "veg under 200", "cart" or "tour".')
-    mem.results = found
-    if (!found.length) return say('Nothing matches. Try a higher price or another dish.')
-    go('home')
-    say(`Home page. Top matches:\n${found.map((d, i) => `${i + 1}. ${line(d)}`).join('\n')}\n\nReply with a number.`)
   }
 
   async function submit(raw) {
     const input = (raw ?? text).trim()
     if (!input || busy) return
     setText('')
-    say(input, false)
+    push({ bot: false, text: input })
+
+    if (!token) {
+      push({
+        bot: true,
+        text: 'Please log in so I can use your profile (diet, allergens, budget and delivery address) and place orders for you.',
+        action: { label: 'Log in', page: 'login' },
+      })
+      return
+    }
+
     setBusy(true)
     try {
-      await reply(input)
-    } catch {
-      say('That didn\'t go through. Check your cart or orders before trying again.')
+      const data = await agentChat(token, {
+        conversation_id: conversationId || undefined,
+        message: input,
+      })
+      setConversationId(data.conversation_id || conversationId)
+      push({
+        bot: true,
+        text: data.reply || 'Done.',
+        tools: data.tool_calls || [],
+        order: data.placed_order || null,
+      })
+    } catch (error) {
+      if (error?.status === 401) {
+        push({
+          bot: true,
+          text: 'Your session expired. Please log in again and I’ll pick up where we left off.',
+          action: { label: 'Log in', page: 'login' },
+        })
+      } else {
+        push({
+          bot: true,
+          text: error?.message || 'That didn’t go through. Please try again in a moment.',
+        })
+      }
     } finally {
       setBusy(false)
     }
@@ -136,7 +138,7 @@ export default function GenieChat({ onNavigate, cart = [], onAddToCart, onPlaceO
 
       {open && (
         <section
-          className="genie-panel flex h-[min(600px,calc(100dvh-7rem))] w-[min(390px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[26px] border border-orange-100 bg-white text-left"
+          className="genie-panel flex h-[min(620px,calc(100dvh-7rem))] w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[26px] border border-orange-100 bg-white text-left"
           aria-label="Genie chat"
         >
           {/* ===== Header ===== */}
@@ -162,29 +164,41 @@ export default function GenieChat({ onNavigate, cart = [], onAddToCart, onPlaceO
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-lime-300 opacity-75 motion-reduce:animate-none" />
                       <span className="relative inline-flex h-2 w-2 rounded-full bg-lime-300" />
                     </span>
-                    Online · ready to serve
+                    {busy ? 'Thinking & checking the menu…' : 'Online · MCP tools connected'}
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="Close chat"
-                className="genie-close grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/25 bg-white/15 text-white backdrop-blur transition hover:rotate-90 hover:bg-white/25 active:scale-90"
-              >
-                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6L6 18" />
-                </svg>
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  disabled={busy}
+                  aria-label="Start a new chat"
+                  title="Start a new chat"
+                  className="grid h-9 w-9 place-items-center rounded-full border border-white/25 bg-white/15 text-base text-white backdrop-blur transition hover:bg-white/25 active:scale-90 disabled:opacity-50"
+                >
+                  ↺
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close chat"
+                  className="genie-close grid h-9 w-9 place-items-center rounded-full border border-white/25 bg-white/15 text-white backdrop-blur transition hover:rotate-90 hover:bg-white/25 active:scale-90"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* ===== Messages ===== */}
           <div className="genie-log-bg genie-log-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
-            {msgs.map((m, i) => (
+            {msgs.map((m) => (
               <div
-                key={i}
+                key={m.id}
                 className={`genie-msg mb-3 flex items-end gap-2 ${m.bot ? '' : 'flex-row-reverse'}`}
               >
                 {m.bot && (
@@ -192,15 +206,61 @@ export default function GenieChat({ onNavigate, cart = [], onAddToCart, onPlaceO
                     🧞
                   </span>
                 )}
-                <p
-                  className={`max-w-[82%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
-                    m.bot
-                      ? 'rounded-bl-md border border-orange-100 bg-white text-stone-700 shadow-[0_10px_20px_-14px_rgba(154,52,18,.5),inset_0_1px_0_#fff]'
-                      : 'rounded-br-md bg-linear-to-br from-orange-500 to-rose-500 font-medium text-white shadow-[0_12px_20px_-12px_rgba(234,88,12,.65),inset_0_1px_0_rgba(255,255,255,.35)]'
-                  }`}
-                >
-                  {m.text}
-                </p>
+                <div className={`flex max-w-[82%] flex-col gap-1.5 ${m.bot ? 'items-start' : 'items-end'}`}>
+                  <p
+                    className={`whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
+                      m.bot
+                        ? 'rounded-bl-md border border-orange-100 bg-white text-stone-700 shadow-[0_10px_20px_-14px_rgba(154,52,18,.5),inset_0_1px_0_#fff]'
+                        : 'rounded-br-md bg-linear-to-br from-orange-500 to-rose-500 font-medium text-white shadow-[0_12px_20px_-12px_rgba(234,88,12,.65),inset_0_1px_0_rgba(255,255,255,.35)]'
+                    }`}
+                  >
+                    {m.text}
+                  </p>
+
+                  {m.tools?.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {m.tools.map((tool, index) => (
+                        <span
+                          key={`${tool.name}-${index}`}
+                          title={tool.error || tool.name}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            tool.blocked
+                              ? 'bg-rose-50 text-rose-600'
+                              : tool.ok
+                                ? 'bg-green-50 text-green-700'
+                                : 'bg-stone-100 text-stone-500'
+                          }`}
+                        >
+                          {tool.ok ? '✓' : tool.blocked ? '🛡️' : '⚠'}{' '}
+                          {TOOL_LABELS[tool.name] || tool.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {m.order?.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false)
+                        navigate(`/orders/${m.order.id}`)
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-3.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-stone-800"
+                    >
+                      📍 Track order #{String(m.order.id).slice(-6).toUpperCase()} →
+                    </button>
+                  )}
+
+                  {m.action && (
+                    <button
+                      type="button"
+                      onClick={() => goToPage(m.action.page)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-3.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-stone-800"
+                    >
+                      {m.action.label} →
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
 
@@ -244,19 +304,24 @@ export default function GenieChat({ onNavigate, cart = [], onAddToCart, onPlaceO
                 autoFocus
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="Ask for biryani, veg under 200…"
+                placeholder={token ? 'Order biryani, veg under 200, "make it two"…' : 'Log in to order with the Genie…'}
                 aria-label="Message"
-                className="min-w-0 flex-1 bg-transparent text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none"
+                maxLength={2000}
+                disabled={busy}
+                className="min-w-0 flex-1 bg-transparent text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || !text.trim()}
                 aria-label="Send message"
                 className="genie-send grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br from-orange-500 to-rose-500 text-white"
               >
                 <ArrowIcon className="h-4.5 w-4.5" />
               </button>
             </form>
+            <p className="mt-2 text-center text-[10px] font-medium text-stone-400">
+              Guardrails enforced in code · I always preview your bill before placing an order
+            </p>
           </div>
         </section>
       )}

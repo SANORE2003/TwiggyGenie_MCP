@@ -3,14 +3,9 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
 import { useCatalog } from '../context/useCatalog.js'
 import { getCityCenter } from '../data/catalogMeta.js'
-import { fetchOrder } from '../lib/api.js'
+import { fetchOrder, cancelOrder } from '../lib/api.js'
 import { gsap, prefersReducedMotion, useGSAP } from '../lib/gsap.js'
-import {
-  formatEta,
-  interpolateRoute,
-  TRACKING_TOTAL_SECONDS,
-  computeTracking,
-} from '../lib/tracking.js'
+import { formatEta, interpolateRoute, computeTracking } from '../lib/tracking.js'
 import DeliveryMap from './DeliveryMap.jsx'
 import FoodImage from './FoodImage.jsx'
 import { PinIcon, StarIcon } from './icons.jsx'
@@ -66,6 +61,8 @@ export default function OrderConfirmation() {
 
   const [order, setOrder] = useState(location.state?.order ?? null)
   const [error, setError] = useState('')
+  const [cancelError, setCancelError] = useState('')
+  const [cancelling, setCancelling] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const pageRef = useRef(null)
   const orderKey = order?.id
@@ -171,12 +168,51 @@ export default function OrderConfirmation() {
     }
   }, [order, orderId, token])
 
-  // Live clock — drives the ETA, status stages and the rider on the map.
+  // Live clock — re-renders the ETA countdown between server polls.
   useEffect(() => {
     if (!order) return undefined
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [order])
+
+  // Poll the backend while the order is still in flight. The server computes
+  // the lifecycle stage (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY →
+  // DELIVERED) from the order's real timeline.
+  const currentStatus = String(order?.status || '').toUpperCase()
+  useEffect(() => {
+    if (!token || !orderId) return undefined
+    if (currentStatus === 'DELIVERED' || currentStatus === 'CANCELLED') return undefined
+    let cancelled = false
+    const poll = () => {
+      fetchOrder(token, orderId)
+        .then((data) => {
+          if (!cancelled && data?.order) setOrder(data.order)
+        })
+        .catch(() => {
+          /* transient network error — keep the last known state and retry */
+        })
+    }
+    const timer = setInterval(poll, 2000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [orderId, token, currentStatus])
+
+  const handleCancel = async () => {
+    if (cancelling || !token) return
+    setCancelling(true)
+    setCancelError('')
+    try {
+      await cancelOrder(token, orderId)
+      const data = await fetchOrder(token, orderId)
+      setOrder(data.order)
+    } catch (err) {
+      setCancelError(err.message || 'Could not cancel this order.')
+    } finally {
+      setCancelling(false)
+    }
+  }
 
   const tracking = useMemo(
     () => (order ? computeTracking(order, now) : null),
@@ -269,28 +305,22 @@ export default function OrderConfirmation() {
   const restaurantCity = order.restaurant?.city || order.delivery_address?.city || ''
   const progressPercent = tracking.cancelled
     ? 0
-    : Math.min(
-        100,
-        Math.max(
-          0,
-          Math.round((1 - tracking.etaSeconds / TRACKING_TOTAL_SECONDS) * 100),
-        ),
-      )
+    : Math.min(100, Math.max(0, Math.round(tracking.progress * 100)))
   const etaLabel = tracking.cancelled
     ? 'Cancelled'
     : tracking.statusKey === 'delivered'
       ? 'Delivered'
       : formatEta(tracking.etaSeconds)
-  const riderStatus =
-    tracking.statusKey === 'delivered'
+  const riderStatus = tracking.cancelled
+    ? 'Order cancelled'
+    : tracking.statusKey === 'delivered'
       ? 'Delivered your order'
-      : tracking.statusKey === 'placed' || tracking.statusKey === 'preparing'
+      : ['placed', 'accepted', 'preparing'].includes(tracking.statusKey)
         ? 'Assigned · waiting at the kitchen'
-        : tracking.statusKey === 'picked_up'
-          ? 'Picked up your food'
-          : 'Heading to your address'
+        : 'Heading to your address'
   const paymentLabel =
     PAYMENT_LABELS[order.payment_method || 'cod'] || PAYMENT_LABELS.cod
+  const canCancel = currentStatus === 'PLACED'
 
   return (
     <div
@@ -328,28 +358,39 @@ export default function OrderConfirmation() {
         <div className="text-center">
           <div
             data-order="check"
-            className="relative mx-auto grid h-20 w-20 place-items-center rounded-full bg-linear-to-br from-green-400 to-emerald-500 text-white shadow-[0_22px_35px_-12px_rgba(16,185,129,0.65),inset_0_2px_0_rgba(255,255,255,0.45)]"
+            className={`relative mx-auto grid h-20 w-20 place-items-center rounded-full text-white ${
+              tracking.cancelled
+                ? 'bg-linear-to-br from-stone-400 to-stone-500 shadow-[0_22px_35px_-12px_rgba(120,113,108,0.65),inset_0_2px_0_rgba(255,255,255,0.35)]'
+                : 'bg-linear-to-br from-green-400 to-emerald-500 shadow-[0_22px_35px_-12px_rgba(16,185,129,0.65),inset_0_2px_0_rgba(255,255,255,0.45)]'
+            }`}
           >
-            <CheckIcon className="h-9 w-9" />
+            {tracking.cancelled ? (
+              <span className="text-3xl font-black">×</span>
+            ) : (
+              <CheckIcon className="h-9 w-9" />
+            )}
           </div>
           <p
             data-order="head"
-            className="mt-5 text-xs font-bold uppercase tracking-[0.2em] text-green-600"
+            className={`mt-5 text-xs font-bold uppercase tracking-[0.2em] ${
+              tracking.cancelled ? 'text-stone-500' : 'text-green-600'
+            }`}
           >
-            Order confirmed
+            {tracking.cancelled ? 'Order cancelled' : 'Order confirmed'}
           </p>
           <h1
             data-order="head"
             className="mt-2 text-3xl font-black tracking-tight text-stone-900 sm:text-4xl"
           >
-            Thank you, {firstName}!
+            {tracking.cancelled ? `Order cancelled, ${firstName}` : `Thank you, ${firstName}!`}
           </h1>
           <p
             data-order="head"
             className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-stone-500 sm:text-base"
           >
-            Your wish has been granted — the kitchen has started cooking. Follow your
-            rider live on the map below.
+            {tracking.cancelled
+              ? 'This order was cancelled before the kitchen started preparing it, so you will not be charged.'
+              : 'Your wish has been granted — the kitchen has started cooking. Follow your rider live on the map below.'}
           </p>
 
           <div
@@ -360,11 +401,19 @@ export default function OrderConfirmation() {
               Order #{order.id.slice(-6).toUpperCase()}
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-green-50 px-3.5 py-1.5 text-green-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
-              {tracking.statusKey === 'delivered'
-                ? 'Delivered'
-                : tracking.statusKey === 'placed'
-                  ? 'Placed'
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  tracking.cancelled
+                    ? 'bg-red-500'
+                    : tracking.statusKey === 'delivered'
+                      ? 'bg-green-500'
+                      : 'bg-orange-500'
+                }`}
+              />
+              {tracking.cancelled
+                ? 'Cancelled'
+                : tracking.statusKey === 'delivered'
+                  ? 'Delivered'
                   : tracking.label}
             </span>
             <span className="rounded-full bg-orange-50 px-3.5 py-1.5 text-stone-500">
@@ -394,11 +443,19 @@ export default function OrderConfirmation() {
                   )}
                   <span
                     className={`relative inline-flex h-2 w-2 rounded-full ${
-                      tracking.statusKey === 'delivered' ? 'bg-green-500' : 'bg-red-500'
+                      tracking.statusKey === 'delivered'
+                        ? 'bg-green-500'
+                        : tracking.cancelled
+                          ? 'bg-stone-400'
+                          : 'bg-red-500'
                     }`}
                   />
                 </span>
-                {tracking.statusKey === 'delivered' ? 'Completed' : 'Live tracking'}
+                {tracking.cancelled
+                  ? 'Cancelled'
+                  : tracking.statusKey === 'delivered'
+                    ? 'Completed'
+                    : 'Live tracking'}
               </span>
               <h2 className="text-lg font-black tracking-tight text-stone-900 sm:text-xl">
                 {tracking.label}
@@ -671,6 +728,16 @@ export default function OrderConfirmation() {
           >
             Order more food
           </Link>
+          {canCancel && (
+            <button
+              type="button"
+              onClick={handleCancel}
+              disabled={cancelling}
+              className="btn-press inline-flex w-full items-center justify-center rounded-xl border border-red-200 bg-red-50 px-6 py-3 text-sm font-semibold text-red-600 transition hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            >
+              {cancelling ? 'Cancelling…' : 'Cancel order'}
+            </button>
+          )}
           <Link
             to="/cart"
             className="btn-press inline-flex w-full items-center justify-center rounded-xl border border-orange-100 bg-white px-6 py-3 text-sm font-semibold text-stone-700 shadow-[0_5px_0_0_rgba(254,215,170,0.85)] transition hover:border-orange-300 hover:text-orange-600 sm:w-auto"
@@ -678,6 +745,17 @@ export default function OrderConfirmation() {
             View cart
           </Link>
         </div>
+
+        {cancelError && (
+          <p role="alert" className="mt-3 text-center text-xs font-medium text-red-600">
+            {cancelError}
+          </p>
+        )}
+        {!canCancel && !tracking.cancelled && tracking.statusKey !== 'delivered' && (
+          <p className="mt-3 text-center text-xs text-stone-400">
+            Orders can only be cancelled while they are waiting for the restaurant to accept them.
+          </p>
+        )}
 
         <p className="mt-6 text-center text-xs text-stone-400">
           A copy of this order is saved to your Twiggy Genie account.

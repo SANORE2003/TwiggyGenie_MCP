@@ -68,14 +68,38 @@ export function fetchCurrentUser(token) {
   return request('/api/auth/me', { token })
 }
 
+export function updateCurrentUser(token, payload) {
+  return request('/api/auth/me', { method: 'PUT', token, body: payload })
+}
+
 export function createOrder(token, payload) {
   return request('/api/orders', { method: 'POST', token, body: payload })
+}
+
+export function previewOrder(token, payload = {}) {
+  return request('/api/orders/preview', { method: 'POST', token, body: payload })
 }
 
 export function fetchOrder(token, orderId) {
   return request(`/api/orders/${orderId}`, { token })
 }
 
+export function cancelOrder(token, orderId) {
+  return request(`/api/orders/${orderId}/cancel`, { method: 'POST', token })
+}
+
 export function fetchOrders(token) {
   return request('/api/orders', { token })
+}
+
+export function agentChat(token, payload) {
+  return request('/api/agent/chat', { method: 'POST', token, body: payload })
+}
+
+export function resetAgentSession(token, conversationId) {
+  return request('/api/agent/reset', {
+    method: 'POST',
+    token,
+    body: { conversation_id: conversationId },
+  })
 }
