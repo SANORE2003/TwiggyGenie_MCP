@@ -1,18 +1,20 @@
 export const TRACKING_TOTAL_SECONDS = 180
 
-const PLACED_END = 8
-const PREP_END = 25
-const PICKUP_END = 38
-const ARRIVING_START = 170
-const DELIVERED_AT = 180
-
 export const TRACKING_STEPS = [
   { key: 'placed', label: 'Order confirmed' },
+  { key: 'accepted', label: 'Restaurant accepted' },
   { key: 'preparing', label: 'Food is being prepared' },
-  { key: 'picked_up', label: 'Picked up by rider' },
-  { key: 'on_the_way', label: 'On the way' },
+  { key: 'out_for_delivery', label: 'Out for delivery' },
   { key: 'delivered', label: 'Delivered' },
 ]
+
+const STATUS_STEP = {
+  PLACED: 0,
+  ACCEPTED: 1,
+  PREPARING: 2,
+  OUT_FOR_DELIVERY: 3,
+  DELIVERED: 4,
+}
 
 const RIDERS = [
   { name: 'Ravi Kumar', rating: 4.9, vehicle: 'KA 01 AB 1234', emoji: '🧑🏽‍🦱', deliveries: 1284 },
@@ -44,10 +46,44 @@ export function formatEta(seconds) {
   return `${safe}s`
 }
 
+const STEP_COPY = [
+  {
+    key: 'placed',
+    label: 'Order confirmed',
+    subtitle: 'The restaurant is reviewing your order.',
+  },
+  {
+    key: 'accepted',
+    label: 'Restaurant accepted',
+    subtitle: 'Your order is accepted and queued for the kitchen.',
+  },
+  {
+    key: 'preparing',
+    label: 'Food is being prepared',
+    subtitle: 'The kitchen is freshly cooking your meal.',
+  },
+  {
+    key: 'out_for_delivery',
+    label: 'Out for delivery',
+    subtitle: 'Your rider picked up the food and is on the way.',
+  },
+  {
+    key: 'delivered',
+    label: 'Delivered',
+    subtitle: 'Enjoy your meal! Bon appétit.',
+  },
+]
+
+/**
+ * Tracking state comes from the server-driven order lifecycle
+ * (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED / CANCELLED),
+ * including the remaining ETA (`eta_seconds`) and stage progress.
+ */
 export function computeTracking(order, now = Date.now()) {
   const rider = getRider(order)
+  const status = String(order?.status || '').trim().toUpperCase()
 
-  if (order?.status === 'cancelled') {
+  if (status === 'CANCELLED') {
     return {
       cancelled: true,
       statusKey: 'cancelled',
@@ -61,53 +97,50 @@ export function computeTracking(order, now = Date.now()) {
     }
   }
 
-  const created = Date.parse(order?.created_at || '')
-  const elapsed = Number.isFinite(created)
-    ? Math.max(0, (now - created) / 1000)
-    : 0
-  const etaSeconds = Math.max(0, DELIVERED_AT - elapsed)
-  let statusKey = 'placed'
-  let label = 'Order confirmed'
-  let subtitle = 'The restaurant is accepting your order.'
-  let activeStep = 0
-  let progress = 0
+  let activeStep = STATUS_STEP[status]
+  let progress = Number(order?.status_progress)
+  let etaSeconds = Number(order?.eta_seconds)
 
-  if (elapsed >= DELIVERED_AT) {
-    statusKey = 'delivered'
-    label = 'Delivered'
-    subtitle = 'Enjoy your meal! Bon appétit.'
+  if (activeStep === undefined) {
+    // Fallback for legacy orders without lifecycle status fields: derive the
+    // stage from created_at + the simulated ETA window.
+    const created = Date.parse(order?.created_at || '')
+    const totalSeconds = Number(order?.sim_eta_seconds) || TRACKING_TOTAL_SECONDS
+    const elapsed = Number.isFinite(created)
+      ? Math.max(0, (now - created) / 1000)
+      : 0
+    const ratio = totalSeconds > 0 ? Math.min(1, elapsed / totalSeconds) : 1
+    if (!Number.isFinite(progress)) progress = ratio
+    if (!Number.isFinite(etaSeconds)) {
+      etaSeconds = Math.max(0, totalSeconds - elapsed)
+    }
+    if (ratio >= 1) activeStep = 4
+    else if (ratio >= 0.5) activeStep = 3
+    else if (ratio >= 0.2) activeStep = 2
+    else if (ratio >= 0.08) activeStep = 1
+    else activeStep = 0
+  }
+
+  if (!Number.isFinite(progress)) progress = activeStep / 4
+  if (!Number.isFinite(etaSeconds)) etaSeconds = 0
+  progress = Math.max(0, Math.min(1, progress))
+
+  if (activeStep >= 4) {
     activeStep = 4
     progress = 1
-  } else if (elapsed >= ARRIVING_START) {
-    statusKey = 'arriving'
-    label = 'Arriving at your door'
-    subtitle = `Your rider is just around the corner.`
-    activeStep = 3
-    progress = Math.min(1, (elapsed - PICKUP_END) / (DELIVERED_AT - PICKUP_END))
-  } else if (elapsed >= PICKUP_END) {
-    statusKey = 'on_the_way'
-    label = 'Rider is on the way'
-    subtitle = `${rider.name} is racing to your doorstep.`
-    activeStep = 3
-    progress = Math.min(1, (elapsed - PICKUP_END) / (DELIVERED_AT - PICKUP_END))
-  } else if (elapsed >= PREP_END) {
-    statusKey = 'picked_up'
-    label = 'Rider picked up your order'
-    subtitle = `${rider.name} has your food and is heading out.`
-    activeStep = 2
-    progress = 0
-  } else if (elapsed >= PLACED_END) {
-    statusKey = 'preparing'
-    label = 'Food is being prepared'
-    subtitle = 'The kitchen is freshly cooking your meal.'
-    activeStep = 1
-    progress = 0
+    etaSeconds = 0
   }
+
+  const copy = STEP_COPY[activeStep]
+  const subtitle =
+    copy.key === 'out_for_delivery'
+      ? `${rider.name} is racing to your doorstep.`
+      : copy.subtitle
 
   return {
     cancelled: false,
-    statusKey,
-    label,
+    statusKey: copy.key,
+    label: copy.label,
     subtitle,
     activeStep,
     progress,
@@ -115,8 +148,8 @@ export function computeTracking(order, now = Date.now()) {
     rider,
     steps: TRACKING_STEPS.map((step, index) => ({
       ...step,
-      done: index < activeStep || statusKey === 'delivered',
-      active: index === activeStep && statusKey !== 'delivered',
+      done: index < activeStep || copy.key === 'delivered',
+      active: index === activeStep && copy.key !== 'delivered',
     })),
   }
 }
