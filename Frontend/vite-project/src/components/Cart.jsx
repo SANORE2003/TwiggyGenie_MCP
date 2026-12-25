@@ -1,10 +1,11 @@
-import { lazy, Suspense, useRef } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAddress } from '../context/useAddress.js'
 import { useAuth } from '../context/useAuth.js'
 import { useCart } from '../context/useCart.js'
 import { useCatalog } from '../context/useCatalog.js'
 import { DISHES } from '../data/dishes.js'
+import { cancelOrder, fetchOrders } from '../lib/api.js'
 import { gsap, prefersReducedMotion, useGSAP } from '../lib/gsap.js'
 import FoodImage from './FoodImage.jsx'
 import LocationChip from './LocationChip.jsx'
@@ -19,6 +20,30 @@ const DELIVERY_FEE = 40
 const TAX_RATE = 0.05
 
 const SUGGESTED = DISHES.slice(0, 4)
+
+const PAYMENT_LABELS = {
+  cod: 'Cash on delivery',
+  upi: 'UPI',
+  card: 'Credit / debit card',
+}
+
+const ORDER_STATUS_LABELS = {
+  PLACED: 'Placed',
+  ACCEPTED: 'Accepted',
+  PREPARING: 'Preparing',
+  OUT_FOR_DELIVERY: 'Out for delivery',
+  DELIVERED: 'Delivered',
+  CANCELLED: 'Cancelled',
+}
+
+const ORDER_STATUS_STYLES = {
+  PLACED: 'bg-orange-50 text-orange-600',
+  ACCEPTED: 'bg-amber-50 text-amber-700',
+  PREPARING: 'bg-amber-50 text-amber-700',
+  OUT_FOR_DELIVERY: 'bg-blue-50 text-blue-700',
+  DELIVERED: 'bg-green-50 text-green-700',
+  CANCELLED: 'bg-stone-100 text-stone-500',
+}
 
 /* ---------- Icons ---------- */
 
@@ -163,16 +188,65 @@ function ShieldIcon({ className = 'h-4 w-4' }) {
 /* ---------- Cart page ---------- */
 
 export default function Cart() {
-  const { user, logout, initializing } = useAuth()
+  const { user, token, logout, initializing } = useAuth()
   const { items, totalItems, subtotal, addItem, decrementItem, removeItem, clearCart } =
     useCart()
   const { loading: catalogLoading } = useCatalog()
   const { selectedAddress, openAddressModal } = useAddress()
   const navigate = useNavigate()
+  const [orders, setOrders] = useState([])
+  const [ordersError, setOrdersError] = useState('')
+  const [cancellingId, setCancellingId] = useState('')
+  const [cancelError, setCancelError] = useState('')
 
   const pageRef = useRef(null)
   const isEmpty = items.length === 0
   const bodyKey = user ? (isEmpty ? 'empty' : 'filled') : 'guest'
+
+  // Orders placed through the Genie/MCP live on the backend; load them here so
+  // they show up in the cart with full details and can be cancelled.
+  useEffect(() => {
+    if (!token) return undefined
+    let cancelled = false
+    const loadOrders = () => {
+      fetchOrders(token)
+        .then((data) => {
+          if (cancelled) return
+          setOrders(data.orders || [])
+          setOrdersError('')
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setOrdersError(err.message || 'Could not load your orders.')
+          }
+        })
+    }
+    loadOrders()
+    const timer = setInterval(loadOrders, 5000)
+    window.addEventListener('focus', loadOrders)
+    window.addEventListener('twiggy:order-placed', loadOrders)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      window.removeEventListener('focus', loadOrders)
+      window.removeEventListener('twiggy:order-placed', loadOrders)
+    }
+  }, [token])
+
+  const handleCancelOrder = async (orderId) => {
+    if (!token || cancellingId) return
+    setCancellingId(orderId)
+    setCancelError('')
+    try {
+      await cancelOrder(token, orderId)
+      const data = await fetchOrders(token)
+      setOrders(data.orders || [])
+    } catch (err) {
+      setCancelError(err.message || 'Could not cancel this order.')
+    } finally {
+      setCancellingId('')
+    }
+  }
 
   /* GSAP: heading entrance */
   useGSAP(
@@ -306,6 +380,173 @@ export default function Cart() {
     navigate('/checkout')
   }
 
+  const ordersPanel = orders.length > 0 && (
+    <section aria-label="Your orders" className="mt-10">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-orange-500">
+            Order history
+          </p>
+          <h2 className="mt-2 text-2xl font-black tracking-tight text-stone-900">
+            Your orders
+          </h2>
+        </div>
+        <p className="text-xs font-medium text-stone-500">
+          Orders placed through the Genie or MCP appear here with live status.
+        </p>
+      </div>
+
+      {ordersError && (
+        <p role="alert" className="mt-3 text-xs font-medium text-red-600">
+          {ordersError}
+        </p>
+      )}
+      {cancelError && (
+        <p role="alert" className="mt-3 text-xs font-medium text-red-600">
+          {cancelError}
+        </p>
+      )}
+
+      <div className="mt-5 space-y-4">
+        {orders.map((order) => {
+          const status = String(order.status || '').toUpperCase()
+          const statusLabel = ORDER_STATUS_LABELS[status] || status || 'Placed'
+          const statusStyle =
+            ORDER_STATUS_STYLES[status] || 'bg-orange-50 text-orange-600'
+          const canCancel = status === 'PLACED'
+          const address = order.delivery_address
+          const addressLine = address
+            ? [
+                address.line1,
+                address.line2,
+                address.landmark,
+                address.city,
+                address.state,
+                address.pincode,
+              ]
+                .filter(Boolean)
+                .join(', ')
+            : ''
+          const restaurantName = order.restaurant?.name
+          const restaurantCity = order.restaurant?.city || address?.city || ''
+          const paymentLabel =
+            PAYMENT_LABELS[order.payment_method || 'cod'] || PAYMENT_LABELS.cod
+          const cancelling = cancellingId === order.id
+
+          return (
+            <article
+              key={order.id}
+              data-cart="order"
+              className="overflow-hidden rounded-3xl border border-orange-100 bg-white shadow-[0_18px_40px_-24px_rgba(154,52,18,0.45)]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-orange-50 px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-black text-stone-900">
+                    Order #{String(order.id).slice(-6).toUpperCase()}
+                  </h3>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusStyle}`}
+                  >
+                    {statusLabel}
+                  </span>
+                  {order.created_at && (
+                    <span className="text-xs font-medium text-stone-400">
+                      {new Date(order.created_at).toLocaleString('en-IN', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </span>
+                  )}
+                </div>
+                <Link
+                  to={`/orders/${order.id}`}
+                  className="rounded-full bg-stone-900 px-3.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-stone-800"
+                >
+                  Track order →
+                </Link>
+              </div>
+
+              <div className="grid gap-5 px-5 py-4 sm:px-6 lg:grid-cols-[1.4fr_0.6fr]">
+                <div>
+                  <ul className="divide-y divide-orange-50">
+                    {(order.items || []).map((item) => (
+                      <li
+                        key={item.dish_id || item.name}
+                        className="flex items-center justify-between gap-3 py-2 text-sm"
+                      >
+                        <span className="min-w-0 font-semibold text-stone-800">
+                          <span className="text-stone-500">{item.qty} × </span>
+                          {item.name}
+                        </span>
+                        <span className="shrink-0 font-bold text-stone-900">
+                          ₹{item.line_total}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-500">
+                    {restaurantName && (
+                      <span>
+                        <span className="font-semibold text-stone-600">Kitchen:</span>{' '}
+                        {restaurantName}
+                        {restaurantCity ? `, ${restaurantCity}` : ''}
+                      </span>
+                    )}
+                    <span>
+                      <span className="font-semibold text-stone-600">Payment:</span>{' '}
+                      {paymentLabel}
+                    </span>
+                    {addressLine && (
+                      <span className="basis-full">
+                        <span className="font-semibold text-stone-600">Deliver to:</span>{' '}
+                        {addressLine}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-orange-50/60 p-4">
+                  <dl className="space-y-2 text-xs">
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-stone-500">Subtotal</dt>
+                      <dd className="font-semibold text-stone-800">₹{order.subtotal}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-stone-500">Delivery fee</dt>
+                      <dd className="font-semibold text-stone-800">
+                        {order.delivery_fee === 0 ? 'Free' : `₹${order.delivery_fee}`}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-stone-500">Taxes</dt>
+                      <dd className="font-semibold text-stone-800">₹{order.taxes}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3 border-t border-dashed border-orange-100 pt-2 text-sm">
+                      <dt className="font-extrabold text-stone-900">Total</dt>
+                      <dd className="font-extrabold text-stone-900">₹{order.total}</dd>
+                    </div>
+                  </dl>
+
+                  {canCancel && (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelOrder(order.id)}
+                      disabled={cancelling}
+                      className="btn-press mt-4 inline-flex w-full items-center justify-center rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold text-red-600 transition hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {cancelling ? 'Cancelling…' : 'Cancel order'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </article>
+          )
+        })}
+      </div>
+    </section>
+  )
+
   return (
     <div
       ref={pageRef}
@@ -430,6 +671,7 @@ export default function Cart() {
         {items.length === 0 ? (
           /* ===== Empty cart ===== */
           <div className="mt-10">
+            {ordersPanel}
             <div
               data-cart="empty"
               className="rounded-3xl border border-dashed border-orange-200 bg-white/70 px-6 py-12 text-center"
@@ -515,7 +757,8 @@ export default function Cart() {
           </div>
         ) : (
           /* ===== Filled cart ===== */
-          <div className="mt-8 grid items-start gap-8 lg:grid-cols-[1.65fr_1fr]">
+          <>
+            <div className="mt-8 grid items-start gap-8 lg:grid-cols-[1.65fr_1fr]">
             {/* Items */}
             <section aria-label="Cart items">
               <div data-cart="filled-head" className="mb-4 flex items-center justify-between gap-3">
@@ -789,6 +1032,8 @@ export default function Cart() {
               )}
             </aside>
           </div>
+          {ordersPanel}
+            </>
         )}
       </main>
 

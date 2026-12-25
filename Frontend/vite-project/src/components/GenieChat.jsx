@@ -122,6 +122,9 @@ export default function GenieChat({ onNavigate }) {
         message: input,
       })
       setConversationId(data.conversation_id || conversationId)
+      if (data.placed_order?.id) {
+        window.dispatchEvent(new CustomEvent('twiggy:order-placed'))
+      }
       push({
         bot: true,
         text: data.reply || 'Done.',
