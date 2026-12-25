@@ -267,7 +267,7 @@ def search():
     budget = g.current_user.get("budget")
     point = _delivery_point(g.current_user)
     try:
-        limit = max(1, min(50, int(args.get("limit", 10))))
+        limit = max(1, min(700, int(args.get("limit", 10))))
     except (TypeError, ValueError):
         limit = 10
 

@@ -171,6 +171,10 @@ QUERY_STOPWORDS = {
     "intolerance", "two", "three", "four", "five", "six", "seven", "eight",
     "nine", "ten", "one", "half", "people", "persons", "person", "portions",
     "portion", "plates", "plate", "pieces", "piece", "for",
+    "all", "every", "everything", "show", "list", "display", "browse", "see",
+    "find", "tell", "which", "what", "whats", "available", "availability",
+    "menu", "menus", "have", "has", "got", "u", "ur", "your", "pls", "plz",
+    "kindly", "want", "wanted", "wants", "craving", "feel", "feeling",
 }
 KEEP_NUMBER_AFTER = {
     "house", "hotel", "cafe", "kitchen", "co", "point", "corner", "darbar",
@@ -194,8 +198,13 @@ PLAN_TOOL = {
                     "type": "string",
                     "enum": ["order", "info", "clarify", "refuse", "unavailable"],
                     "description": (
-                        "order: clear food request the assistant can act on now (add/preview/order); "
-                        "info: the user is asking a question or wants to browse options/menu/availability/prices without placing an order now; "
+                        "order: an explicit request to order/place/add/buy now, or a request with a "
+                        "quantity or any diet/allergen/budget/ETA/spice/light constraint (even with no "
+                        "order verb, e.g. 'jain food, gluten free', 'chinese food, I am allergic to soy'), "
+                        "or a specific dish + restaurant choice; "
+                        "info: the user asks a question, wants to browse options/menu/availability/prices, "
+                        "or just names a dish / says 'I want <dish>' with no quantity or constraint (the "
+                        "executor lists available options so the user can pick one); "
                         "clarify: too vague, ask one short question; "
                         "refuse: requested dish conflicts with the user's diet/allergens; "
                         "unavailable: a named restaurant or dish that does not exist."
@@ -267,8 +276,8 @@ HOW TO FILL THE FIELDS
 - Use 0 for every unspecified integer field and false for light.
 
 ACTION
-- order: a clear request to order/get/add/buy a dish/cuisine right now (and not a mere question). The profile's diet, allergens and budget are enforced later.
-- info: the user is asking a question or wants to browse (e.g. "what paneer dishes do you have?", "is paneer biryani available?", "show me biryani options", "what's in my cart?"). Do NOT order. Extract query/specific_dish/constraints so the executor can search real menu data.
+- order: an explicit request to order/get/add/buy/place right now (e.g. "order chicken biryani for two", "get me a light jain lunch", "order something spicy under 300 that arrives in 30 minutes", "order from Spice House 7, whatever they recommend"), or ANY request that gives a quantity or a diet/allergen/budget/ETA/spice/light constraint even without an order verb (e.g. "jain food, gluten free", "chinese food, I am allergic to soy", "chicken biryani for two", "a vegetarian dinner without dairy under 350", "a dessert under 150"), or a specific dish + restaurant choice. The profile's diet, allergens and budget are enforced later.
+- info: the user asks a question, wants to browse/see options or availability, or simply names a dish / says "I want <dish>" with NO order/place/add/buy verb and NO quantity or constraint (e.g. "I want masala dosa", "masala dosa", "what paneer dishes do you have?", "is paneer biryani available?", "show me biryani options", "what's in my cart?"). Do NOT order. Extract query/specific_dish/constraints so the executor can list the real matching options and let the user choose.
 - refuse: the user explicitly asks for a particular dish that conflicts with their diet or allergens (e.g. prawn curry with a shellfish allergy; egg fried rice with an egg allergy). Put the dish in specific_dish/query and write a short reply that declines and offers a safe alternative.
 - clarify: the request is too vague to act on (e.g. "something nice" with nothing else). reply must be exactly ONE short question and nothing else. Do not call tools or assume a dish.
 - unavailable: the user names a specific restaurant or dish that is clearly not in the catalog (e.g. "Spice House 7"). Put it in specific_dish, and say briefly in reply that you couldn't find it and ask what they'd like instead (one question).
@@ -641,6 +650,47 @@ ORDER_VERB_RE = re.compile(
     r"^\s*(?:order|get me|add|buy|place|i want to order|i'd like to order|please order)\b",
     re.I,
 )
+EXPLICIT_ORDER_RE = re.compile(
+    r"\b(?:order|ordering|buy|buying|purchase|checkout|place\s+(?:an?\s+)?order|"
+    r"add\s+(?:it|that|this|them|[\w'-]+)?\s*(?:to|in)\s+(?:the\s+|my\s+)?cart|"
+    r"get\s+me|bring\s+me|deliver|send\s+me|"
+    r"i(?:'d|’d)?\s+(?:would\s+)?like\s+to\s+order|i\s+want\s+to\s+order|"
+    r"let'?s\s+order)\b",
+    re.I,
+)
+
+
+def _has_explicit_order_intent(plan, message):
+    """True when the user clearly asked to order now rather than just browse.
+
+    A bare dish wish ("i want masala dosa") is not explicit: the executor shows
+    the available options first instead of auto-picking one and previewing.
+    """
+    text = str(message or "")
+    if EXPLICIT_ORDER_RE.search(text):
+        return True
+    if _extract_quantity(text):
+        return True
+    if int(plan.get("quantity") or 1) > 1:
+        return True
+    if (
+        plan.get("max_total")
+        or plan.get("max_eta_minutes")
+        or plan.get("min_spice")
+        or plan.get("max_spice")
+        or plan.get("light")
+    ):
+        return True
+    if _message_allergens(text):
+        return True
+    if re.search(
+        r"\b(?:any|anything|whatever|surprise\s+me|you\s+(?:pick|choose|decide)|"
+        r"best|top|cheapest|recommend(?:ed)?|suggest(?:ion)?)\b",
+        text,
+        re.I,
+    ):
+        return True
+    return False
 
 
 def _looks_like_info_question(text):
@@ -966,9 +1016,9 @@ def _profile_filters(profile, message=""):
     return filters
 
 
-def _search_args(plan, profile, message):
+def _search_args(plan, profile, message, limit=25):
     query = plan.get("query") or ""
-    args = {"query": query, "limit": 25, "sort_by": "rating"}
+    args = {"query": query, "limit": int(limit), "sort_by": "rating"}
     args.update(_profile_filters(profile, message))
     plan_qty = max(1, int(plan.get("quantity") or 1))
     if plan.get("max_total"):
@@ -982,6 +1032,40 @@ def _search_args(plan, profile, message):
     if plan.get("max_spice"):
         args["max_spice"] = int(plan["max_spice"])
     return args, plan
+
+
+def _dish_query_filter(dishes, query):
+    """Prefer dishes whose name matches every query word.
+
+    The commerce search matches query words against the dish name plus
+    restaurant, city and cuisine, so "masala dosa" also returns e.g. Paneer
+    Butter Masala at "Dosa Co". Filter to actual name matches when any exist,
+    and fall back to the search matches for restaurant/cuisine-style queries.
+    """
+    items = list(dishes or [])
+    words = [w for w in _clean_query(query).split() if w]
+    if not words or not items:
+        return items
+
+    def _has_all(text):
+        return all(word in text for word in words)
+
+    by_name = [
+        d for d in items
+        if _has_all(str(d.get("name") or "").lower())
+    ]
+    if by_name:
+        return by_name
+    by_fields = [
+        d for d in items
+        if _has_all(
+            " ".join(
+                str(d.get(key) or "").lower()
+                for key in ("name", "restaurant_name", "restaurant_city", "cuisine")
+            )
+        )
+    ]
+    return by_fields or items
 
 
 def _safe_dishes(dishes, profile, message):
@@ -1002,19 +1086,25 @@ def _safe_dishes(dishes, profile, message):
     return safe
 
 
-def _candidate_key(dish, plan):
+def _candidate_key(dish, plan, city=""):
     spice = float(dish.get("spice_level") or 0)
     rating = float(dish.get("rating") or 0)
     price = float(dish.get("price") or 0)
     cuisine = str(dish.get("cuisine") or "").lower()
     min_spice = int(plan.get("min_spice") or 0)
     spice_tier = 0 if (not min_spice or spice >= min_spice) else 1
+    dish_city = re.sub(
+        r"\s+",
+        " ",
+        str(dish.get("restaurant_city") or dish.get("city") or "").strip().lower(),
+    )
+    local_tier = 0 if city and dish_city == city else 1
     if plan.get("light"):
         light_tier = 0 if (spice <= 2 and cuisine in LIGHT_CUISINES) else 1
-        return (spice_tier, light_tier, -rating, price)
+        return (spice_tier, light_tier, local_tier, -rating, price)
     if min_spice:
-        return (spice_tier, -rating, -spice, price)
-    return (spice_tier, -rating, price)
+        return (spice_tier, local_tier, -rating, -spice, price)
+    return (spice_tier, local_tier, -rating, price)
 
 
 def _catalog_matches(query, limit=5):
@@ -1104,6 +1194,384 @@ def _dish_line(dish):
     return " - ".join(parts[:2]) + (f" {parts[2]}" if len(parts) > 2 else "") + (f" [{parts[3]}]" if len(parts) > 3 else "")
 
 
+MAX_LIST_VARIETIES = 50
+ORDINAL_INDEX = {
+    "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+    "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6,
+    "seventh": 7, "7th": 7, "eighth": 8, "8th": 8, "ninth": 9, "9th": 9,
+    "tenth": 10, "10th": 10, "last": -1,
+}
+CHOICE_FILLER = {
+    "a", "an", "the", "please", "pls", "plz", "kindly", "order", "get", "give",
+    "me", "i", "im", "ill", "i'll", "i'd", "id", "ll", "d", "want", "would",
+    "like", "to", "take", "pick", "choose", "select", "add", "go", "with",
+    "lets", "let's", "let", "s", "do", "it", "that", "this", "option", "choice",
+    "number", "no", "item", "yes", "yeah", "ok", "okay", "sure", "confirm",
+    "just", "only", "for", "of", "from", "at", "on", "in", "can", "could",
+    "you", "u", "and", "or", "your", "my",
+}
+
+
+def _profile_city(profile):
+    address = (profile or {}).get("address") or {}
+    return re.sub(
+        r"\s+",
+        " ",
+        str((profile or {}).get("city") or address.get("city") or "").strip().lower(),
+    )
+
+
+def _variety_key(name):
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(name or "").lower())).strip()
+
+
+def _dish_tokens(text):
+    return re.findall(r"[a-z0-9]+", str(text or "").lower())
+
+
+def _option_rank(dish, city):
+    dish_city = re.sub(
+        r"\s+",
+        " ",
+        str(dish.get("restaurant_city") or dish.get("city") or "").strip().lower(),
+    )
+    local_tier = 0 if city and dish_city == city else 1
+    return (
+        local_tier,
+        -float(dish.get("rating") or 0),
+        int(dish.get("price") or 0),
+        int(dish.get("eta_minutes") or 0),
+    )
+
+
+def _option_line(dish, index):
+    name = str(dish.get("name") or "Dish").strip()
+    bits = [f"{index}. {name}"]
+    price = dish.get("price")
+    if price is not None:
+        try:
+            bits.append(f"— ₹{int(price)}")
+        except (TypeError, ValueError):
+            pass
+    where = []
+    rest = str(dish.get("restaurant_name") or dish.get("restaurant") or "").strip()
+    city = str(dish.get("restaurant_city") or dish.get("city") or "").strip()
+    if rest:
+        where.append(rest)
+    if city:
+        where.append(city)
+    if where:
+        bits.append("· " + ", ".join(where))
+    rating = dish.get("rating")
+    if rating is not None:
+        try:
+            bits.append(f"· ⭐{float(rating):.1f}")
+        except (TypeError, ValueError):
+            pass
+    eta = dish.get("eta_minutes")
+    if eta is not None:
+        try:
+            eta_value = int(eta)
+            if 0 < eta_value <= 180:
+                bits.append(f"· ETA {eta_value} min")
+        except (TypeError, ValueError):
+            pass
+    return " ".join(bits)
+
+
+def _options_reply(dishes, plan, profile, raw_total=None, *, availability=False):
+    """Build a numbered 'choose an option' reply + state for the next turn.
+
+    One best pick per dish variety (local city first, then rating) so a query
+    like "masala dosa" shows every variety that is present instead of silently
+    auto-picking one dish. The state lets a follow-up "1" or dish name place
+    that choice's preview directly.
+    """
+    city = _profile_city(profile)
+    ordered = sorted(
+        (d for d in (dishes or []) if isinstance(d, dict)),
+        key=lambda d: _option_rank(d, city),
+    )
+    best = {}
+    for dish in ordered:
+        key = _variety_key(dish.get("name"))
+        if key and key not in best:
+            best[key] = dish
+    variety_count = len(best)
+    if variety_count == 1:
+        # A single dish name available at several restaurants: show them all.
+        picks = ordered[:MAX_LIST_VARIETIES]
+    else:
+        picks = list(best.values())[:MAX_LIST_VARIETIES]
+    if not picks:
+        return "", None
+
+    label = str(plan.get("specific_dish") or plan.get("query") or "matching").strip() or "matching"
+    total = int(raw_total or 0)
+    if total < len(ordered):
+        total = len(ordered)
+    restaurants = {
+        d.get("restaurant_id") or d.get("restaurant_name")
+        for d in ordered
+        if d.get("restaurant_id") or d.get("restaurant_name")
+    }
+
+    head = (
+        f"{'Yes — ' if availability else ''}I found {total} {label} "
+        f"option{'s' if total != 1 else ''}"
+    )
+    if len(restaurants) > 1:
+        head += f" across {len(restaurants)} restaurants"
+    if variety_count > 1:
+        head += f" ({variety_count} varieties)"
+    available = len(ordered) if variety_count == 1 else variety_count
+    if len(picks) < available:
+        head += f". Here are {len(picks)} of them:"
+    elif variety_count > 1:
+        head += ". Here's the best pick for each variety:"
+    else:
+        head += ":"
+
+    lines = [head]
+    for index, dish in enumerate(picks, start=1):
+        lines.append(_option_line(dish, index))
+    if len(picks) < available:
+        if variety_count == 1:
+            lines.append(f"…and {available - len(picks)} more options.")
+        else:
+            lines.append(f"…and {available - len(picks)} more varieties.")
+    lines.append(
+        'Reply with a number (e.g. "1") to see your bill and order that option, '
+        "or tell me a city to narrow it down."
+    )
+
+    choices = {
+        "query": str(plan.get("query") or plan.get("specific_dish") or "").strip(),
+        "label": label,
+        "quantity": max(1, min(MAX_QTY_PER_ITEM, int(plan.get("quantity") or 1))),
+        "max_total": int(plan.get("max_total") or 0),
+        "options": [
+            {
+                "item_id": str(d.get("item_id") or d.get("id") or ""),
+                "name": str(d.get("name") or "Dish"),
+                "restaurant_id": str(d.get("restaurant_id") or ""),
+                "restaurant_name": str(d.get("restaurant_name") or ""),
+                "restaurant_city": str(d.get("restaurant_city") or d.get("city") or ""),
+                "price": int(d.get("price") or 0),
+                "rating": float(d.get("rating") or 0),
+                "eta_minutes": int(d.get("eta_minutes") or 0),
+            }
+            for d in picks
+            if d.get("item_id") or d.get("id")
+        ],
+    }
+    if not choices["options"]:
+        return "", None
+    return "\n".join(lines), choices
+
+
+def _normalize_choices(value):
+    if not isinstance(value, dict):
+        return None
+    raw_options = value.get("options")
+    if not isinstance(raw_options, list):
+        return None
+    options = []
+    for item in raw_options:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("item_id") or "").strip()
+        if not item_id:
+            continue
+        try:
+            price = int(item.get("price") or 0)
+        except (TypeError, ValueError):
+            price = 0
+        try:
+            rating = float(item.get("rating") or 0)
+        except (TypeError, ValueError):
+            rating = 0.0
+        try:
+            eta = int(item.get("eta_minutes") or 0)
+        except (TypeError, ValueError):
+            eta = 0
+        options.append(
+            {
+                "item_id": item_id,
+                "name": str(item.get("name") or "Dish"),
+                "restaurant_id": str(item.get("restaurant_id") or ""),
+                "restaurant_name": str(item.get("restaurant_name") or ""),
+                "restaurant_city": str(item.get("restaurant_city") or ""),
+                "price": price,
+                "rating": rating,
+                "eta_minutes": eta,
+            }
+        )
+    if not options:
+        return None
+    return {
+        "query": str(value.get("query") or ""),
+        "label": str(value.get("label") or ""),
+        "quantity": max(
+            1,
+            min(MAX_QTY_PER_ITEM, _as_int(value.get("quantity"), 1, 1, MAX_QTY_PER_ITEM)),
+        ),
+        "max_total": _as_int(value.get("max_total"), 0, 0, 100000),
+        "options": options[:MAX_LIST_VARIETIES],
+    }
+
+
+def _parse_choice_index(text, count):
+    cleaned = re.sub(r"[^a-z0-9#\s]", " ", str(text or "").lower())
+    raw = cleaned.split()
+    if not raw:
+        return None
+    keep = [tok for tok in raw if tok not in CHOICE_FILLER]
+    if len(keep) > 1 and "one" in keep:
+        keep = [tok for tok in keep if tok != "one"]
+    if len(keep) != 1:
+        return None
+    token = keep[0].lstrip("#")
+    if token in ORDINAL_INDEX:
+        index = ORDINAL_INDEX[token]
+        if index == -1:
+            index = count
+    elif token in NUMBER_WORDS:
+        index = NUMBER_WORDS[token]
+    elif re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?", token):
+        index = int(re.match(r"\d+", token).group())
+    else:
+        return None
+    return index if 1 <= index <= count else None
+
+
+def _select_choice(state, text):
+    """Resolve a follow-up to a listed option; returns ('pick', option) or ('clarify', None)."""
+    options = (state or {}).get("options") or []
+    if not options:
+        return None
+    lower = str(text or "").strip().lower()
+    if not lower:
+        return None
+    if re.search(
+        r"\b(?:best|top|first|any|anything|whatever|surprise\s+me|"
+        r"you\s+(?:pick|choose|decide)|recommend(?:ed)?|suggestion)\b",
+        lower,
+    ) and not re.search(
+        r"\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d)\b",
+        lower,
+    ):
+        return ("pick", options[0])
+    if re.search(r"\b(?:cheapest|lowest\s+price|most\s+affordable)\b", lower):
+        return (
+            "pick",
+            min(
+                options,
+                key=lambda o: (int(o.get("price") or 0), -float(o.get("rating") or 0)),
+            ),
+        )
+    index = _parse_choice_index(lower, len(options))
+    if index is not None:
+        return ("pick", options[index - 1])
+    content = {
+        tok for tok in _dish_tokens(lower) if tok not in CHOICE_FILLER and tok != "one"
+    }
+    if not content:
+        return None
+    full = []
+    name_only = []
+    restaurant_only = []
+    for option in options:
+        name_tokens = set(_dish_tokens(option.get("name")))
+        rest_tokens = set(_dish_tokens(option.get("restaurant_name")))
+        city_tokens = set(_dish_tokens(option.get("restaurant_city")))
+        if (
+            name_tokens
+            and name_tokens <= content
+            and rest_tokens
+            and rest_tokens <= content
+            and content <= (name_tokens | rest_tokens | city_tokens)
+        ):
+            full.append(option)
+        elif name_tokens and content == name_tokens:
+            name_only.append(option)
+        elif rest_tokens and content == rest_tokens:
+            restaurant_only.append(option)
+    if len(full) == 1:
+        return ("pick", full[0])
+    if len(name_only) == 1:
+        return ("pick", name_only[0])
+    if len(restaurant_only) == 1:
+        return ("pick", restaurant_only[0])
+    if len(full) > 1 or len(name_only) > 1 or len(restaurant_only) > 1:
+        return ("clarify", None)
+    return None
+
+
+async def _order_selected_option(tools, state, option, profile):
+    quantity = max(1, min(MAX_QTY_PER_ITEM, int(state.get("quantity") or 1)))
+    item_id = str(option.get("item_id") or "")
+    name = option.get("name") or "that option"
+    if not item_id:
+        return {
+            "reply": "I lost track of that option. Please ask me again and I'll re-list the choices.",
+            "pending": None,
+            "placed_order": None,
+            "choices": None,
+        }
+    ok, added = await tools.call("add_to_cart", {"item_id": item_id, "quantity": quantity})
+    if not ok:
+        error = str(added)
+        reply = (
+            _budget_question(error)
+            if "budget" in error.lower()
+            else f"I couldn't add {name} to your cart: {error[:220]}"
+        )
+        return {
+            "reply": reply,
+            "pending": None,
+            "placed_order": None,
+            "choices": state,
+        }
+    ok, preview = await tools.call("preview_order", {"confirm_high_value": False})
+    if not ok:
+        await tools.call("remove_from_cart", {"item_id": item_id})
+        error = str(preview)
+        reply = (
+            _budget_question(error)
+            if "budget" in error.lower()
+            else f"I couldn't preview {name}: {error[:200]}"
+        )
+        return {
+            "reply": reply,
+            "pending": None,
+            "placed_order": None,
+            "choices": state,
+        }
+    pending = _pending_from(preview)
+    if pending is None:
+        await tools.call("remove_from_cart", {"item_id": item_id})
+        return {
+            "reply": "I couldn't prepare a preview for that option. Please pick another one.",
+            "pending": None,
+            "placed_order": None,
+            "choices": state,
+        }
+    max_total = int(state.get("max_total") or 0)
+    if max_total and int(pending.get("total") or 0) > max_total:
+        await tools.call("remove_from_cart", {"item_id": item_id})
+        return {
+            "reply": (
+                f"{name} comes to ₹{pending.get('total')}, which is above your ₹{max_total} limit. "
+                "Pick a cheaper option or tell me a new budget."
+            ),
+            "pending": None,
+            "placed_order": None,
+            "choices": state,
+        }
+    return _preview_result(pending)
+
+
 async def _execute_info(tools, plan, profile, message):
     text = str(message or "").lower()
 
@@ -1136,7 +1604,7 @@ async def _execute_info(tools, plan, profile, message):
             "placed_order": None,
         }
 
-    args, _ = _search_args(plan, profile, message)
+    args, _ = _search_args(plan, profile, message, limit=700)
     if args is None:
         return {"reply": "What dish or cuisine would you like me to look up?", "pending": None, "placed_order": None}
 
@@ -1145,7 +1613,10 @@ async def _execute_info(tools, plan, profile, message):
         return {"reply": f"I couldn't search the menu right now: {str(data)[:200]}", "pending": None, "placed_order": None}
 
     dishes = (data or {}).get("dishes") or []
-    safe = _safe_dishes(dishes, profile, message)
+    safe = _dish_query_filter(
+        _safe_dishes(dishes, profile, message),
+        plan.get("query") or plan.get("specific_dish") or "",
+    )
     label = plan.get("specific_dish") or plan.get("query") or "that"
 
     # If no safe dishes but raw dishes exist, explain allergen/profile block.
@@ -1174,26 +1645,37 @@ async def _execute_info(tools, plan, profile, message):
             return {"reply": _zero_result_text(plan, no_safe=False, profile=profile), "pending": None, "placed_order": None}
         return {"reply": _zero_result_text(plan, no_safe=True, profile=profile), "pending": None, "placed_order": None}
 
-    # Availability question.
-    if re.search(r"\b(available|do you have|is there|can i get)\b", text):
-        top = safe[:5]
-        lines = [f"Yes — I found {len(safe)} safe option(s) for \"{label}\". Here are some:"]
-        for d in top:
-            lines.append(f"* {_dish_line(d)}")
-        lines.append("Tell me which one to order, or say \"order <dish name>\".")
-        return {"reply": "\n".join(lines), "pending": None, "placed_order": None}
-
-    top = safe[:6]
-    lines = [f"Here are some options for \"{label}\":"]
-    for d in top:
-        lines.append(f"* {_dish_line(d)}")
-    lines.append("Tell me which one you want me to order.")
-    return {"reply": "\n".join(lines), "pending": None, "placed_order": None}
+    availability = (
+        bool(re.search(r"\b(available|do you have|is there|can i get)\b", text))
+        and not re.search(r"\b(all|what|which|show|list|tell)\b", text)
+    )
+    query = plan.get("query") or plan.get("specific_dish") or ""
+    total = (
+        len(safe)
+        if _clean_query(query)
+        else int((data or {}).get("total_matches") or len(safe))
+    )
+    reply, choices = _options_reply(
+        safe,
+        plan,
+        profile,
+        total,
+        availability=availability,
+    )
+    if not reply:
+        return {"reply": _zero_result_text(plan, no_safe=False, profile=profile), "pending": None, "placed_order": None}
+    return {
+        "reply": reply,
+        "pending": None,
+        "placed_order": None,
+        "choices": choices,
+    }
 
 
 async def _execute_order(tools, plan, profile, message):
     quantity = max(1, min(MAX_QTY_PER_ITEM, int(plan.get("quantity") or 1)))
-    args, _ = _search_args(plan, profile, message)
+    explicit = _has_explicit_order_intent(plan, message)
+    args, _ = _search_args(plan, profile, message, limit=25 if explicit else 700)
     if args is None:
         return {
             "reply": (
@@ -1211,7 +1693,10 @@ async def _execute_order(tools, plan, profile, message):
             "placed_order": None,
         }
     raw_dishes = (data or {}).get("dishes") or []
-    dishes = _safe_dishes(raw_dishes, profile, message)
+    dishes = _dish_query_filter(
+        _safe_dishes(raw_dishes, profile, message),
+        plan.get("query") or plan.get("specific_dish") or "",
+    )
     if plan.get("max_total"):
         dishes = [
             d for d in dishes
@@ -1228,10 +1713,41 @@ async def _execute_order(tools, plan, profile, message):
                 }
         return {"reply": _zero_result_text(plan, no_safe=bool(raw_dishes), profile=profile), "pending": None, "placed_order": None}
 
+    # A bare dish wish ("i want masala dosa", "masala dosa") with several
+    # matching varieties/restaurants should show the available options first
+    # instead of silently picking one and showing an order preview.
+    distinct = {
+        (_variety_key(d.get("name")), str(d.get("restaurant_id") or d.get("restaurant_name") or ""))
+        for d in dishes
+    }
+    if not explicit and len(distinct) > 1:
+        query = plan.get("query") or plan.get("specific_dish") or ""
+        total = (
+            len(dishes)
+            if _clean_query(query)
+            else int((data or {}).get("total_matches") or len(dishes))
+        )
+        reply, choices = _options_reply(
+            dishes,
+            plan,
+            profile,
+            total,
+        )
+        if reply:
+            return {
+                "reply": reply,
+                "pending": None,
+                "placed_order": None,
+                "choices": choices,
+            }
+
     # Prefer dishes that satisfy a "spicy" request; otherwise best rated (or
-    # lightest/cheapest for light requests). Try a few candidates in case the
-    # cart guardrails reject the first one.
-    ranked = sorted(dishes, key=lambda d: _candidate_key(d, plan))[:4]
+    # lightest/cheapest for light requests), preferring the user's city. Try a
+    # few candidates in case the cart guardrails reject the first one.
+    ranked = sorted(
+        dishes,
+        key=lambda d: _candidate_key(d, plan, _profile_city(profile)),
+    )[:4]
     last_error = ""
     for dish in ranked:
         item_id = dish.get("item_id") or dish.get("id")
@@ -1561,7 +2077,43 @@ async def _handle_swap_followup(tools, pending, text, profile, message):
 # ---------------------------------------------------------------------------
 
 
-async def _run_agent(token, user_profile, history, pending_before, message):
+async def _run_planned_turn(tools, groq_client, api_key, profile, history, text, usage):
+    raw_plan = await _plan_with_llm(groq_client, api_key, profile, history, text, usage)
+    if raw_plan is None:
+        raw_plan = _rule_plan(text)
+    plan = _merge_rule_plan(raw_plan, text, profile)
+    if plan["action"] == "order":
+        return await _execute_order(tools, plan, profile, text)
+    if plan["action"] == "info":
+        return await _execute_info(tools, plan, profile, text)
+    if plan["action"] == "clarify":
+        return {
+            "reply": _one_question(plan.get("reply")),
+            "pending": None,
+            "placed_order": None,
+        }
+    if plan["action"] == "refuse":
+        return {
+            "reply": _ensure_reply(
+                plan.get("reply"),
+                "I can't order that because it conflicts with your diet or allergens. "
+                "Would you like a safe alternative instead?",
+            ),
+            "pending": None,
+            "placed_order": None,
+        }
+    return {
+        "reply": _ensure_reply(
+            plan.get("reply"),
+            "I couldn't find that restaurant or dish in the catalog. "
+            "What dish or cuisine would you like instead?",
+        ),
+        "pending": None,
+        "placed_order": None,
+    }
+
+
+async def _run_agent(token, user_profile, history, pending_before, message, choices_before=None):
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
     trace = []
     text = str(message or "").strip()
@@ -1570,6 +2122,7 @@ async def _run_agent(token, user_profile, history, pending_before, message):
         if isinstance(pending_before, dict) and pending_before.get("confirmation_id")
         else None
     )
+    choices_state = _normalize_choices(choices_before)
 
     # Simple greetings are not ordering requests: answer politely and do not
     # trigger a search/order flow (which used to show a stray preview).
@@ -1579,20 +2132,24 @@ async def _run_agent(token, user_profile, history, pending_before, message):
             "tool_calls": [],
             "pending": pending,
             "placed_order": None,
+            "choices": choices_state,
             "usage": usage,
         }
 
-    # The planner is only needed for messages that aren't an explicit yes/no or
-    # a known cart follow-up. This keeps confirmations deterministic and cheap.
+    # The planner is only needed for messages that aren't an explicit yes/no,
+    # a known cart follow-up, or a pick from a shown option list. This keeps
+    # confirmations/selections deterministic and cheap.
     pure_yes = _is_pure_yes(text)
     pure_no = _is_pure_no(text)
     followup = _followup_kind(text)
+    picked_choice = _select_choice(choices_state, text) if choices_state else None
 
     api_key = ""
     needs_plan = not (
         (pending and (pure_yes or pure_no))
         or (followup == "quantity" and not pending)
         or (followup == "swap" and not pending)
+        or (picked_choice is not None)
     )
     groq_client = None
     if needs_plan:
@@ -1650,42 +2207,31 @@ async def _run_agent(token, user_profile, history, pending_before, message):
                                 "placed_order": None,
                             }
                     else:
-                        raw_plan = await _plan_with_llm(
-                            groq_client, api_key, user_profile, history, text, usage
-                        )
-                        if raw_plan is None:
-                            raw_plan = _rule_plan(text)
-                        plan = _merge_rule_plan(raw_plan, text, user_profile)
-                        if plan["action"] == "order":
-                            result = await _execute_order(tools, plan, user_profile, text)
-                        elif plan["action"] == "info":
-                            result = await _execute_info(tools, plan, user_profile, text)
-                        elif plan["action"] == "clarify":
-                            result = {
-                                "reply": _one_question(plan.get("reply")),
-                                "pending": None,
-                                "placed_order": None,
-                            }
-                        elif plan["action"] == "refuse":
-                            result = {
-                                "reply": _ensure_reply(
-                                    plan.get("reply"),
-                                    "I can't order that because it conflicts with your diet or allergens. "
-                                    "Would you like a safe alternative instead?",
-                                ),
-                                "pending": None,
-                                "placed_order": None,
-                            }
-                        else:  # unavailable
-                            result = {
-                                "reply": _ensure_reply(
-                                    plan.get("reply"),
-                                    "I couldn't find that restaurant or dish in the catalog. "
-                                    "What dish or cuisine would you like instead?",
-                                ),
-                                "pending": None,
-                                "placed_order": None,
-                            }
+                        if picked_choice is not None:
+                            if picked_choice[0] == "pick":
+                                result = await _order_selected_option(
+                                    tools, choices_state, picked_choice[1], user_profile
+                                )
+                            else:
+                                result = {
+                                    "reply": (
+                                        'Which option did you mean? Reply with its number (e.g. "1") '
+                                        "or the dish and restaurant."
+                                    ),
+                                    "pending": None,
+                                    "placed_order": None,
+                                    "choices": choices_state,
+                                }
+                        else:
+                            result = await _run_planned_turn(
+                                tools,
+                                groq_client,
+                                api_key,
+                                user_profile,
+                                history,
+                                text,
+                                usage,
+                            )
     except AgentError:
         raise
     except Exception as exc:  # connection errors, MCP errors, GroupExceptions
@@ -1722,6 +2268,10 @@ async def _run_agent(token, user_profile, history, pending_before, message):
     next_pending = result.get("pending")
     if placed_order:
         next_pending = None
+    next_choices = result.get("choices")
+    if placed_order or next_pending:
+        next_choices = None
+    next_choices = _normalize_choices(next_choices)
 
     cost_usd = (
         usage["prompt_tokens"] * PRICE_INPUT_PER_M
@@ -1734,6 +2284,7 @@ async def _run_agent(token, user_profile, history, pending_before, message):
         "tool_calls": trace,
         "pending": next_pending,
         "placed_order": placed_order,
+        "choices": next_choices,
         "usage": usage,
     }
 
@@ -1777,10 +2328,13 @@ def chat():
 
     history = conversation.get("messages") or []
     pending_before = conversation.get("pending")
+    choices_before = conversation.get("choices")
     profile = _public_profile(g.current_user)
 
     try:
-        turn = asyncio.run(_run_agent(auth_token(), profile, history, pending_before, message))
+        turn = asyncio.run(
+            _run_agent(auth_token(), profile, history, pending_before, message, choices_before)
+        )
     except AgentError as exc:
         return jsonify({"message": exc.message}), exc.status
     except Exception as exc:
@@ -1807,6 +2361,7 @@ def chat():
                 "$set": {
                     "messages": new_history,
                     "pending": turn["pending"],
+                    "choices": turn.get("choices"),
                     "updated_at": now,
                     "last_usage": turn["usage"],
                 },
