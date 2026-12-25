@@ -230,6 +230,13 @@ function ProfileEditor({ user }) {
           </Link>
           <div className="flex items-center gap-2">
             <Link
+              to="/connect"
+              title="Connect Twiggy to your AI apps"
+              className="rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:text-sm"
+            >
+              🔌 Connect apps
+            </Link>
+            <Link
               to="/"
               className="rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:text-sm"
             >

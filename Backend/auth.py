@@ -58,15 +58,24 @@ def _jwt_expiry_hours():
         return 24
 
 
-def _create_token(user):
+def _create_token(user, expires_hours=None):
     now = datetime.now(timezone.utc)
+    hours = _jwt_expiry_hours() if expires_hours is None else expires_hours
     payload = {
         "sub": str(user["_id"]),
         "email": user["email"],
         "iat": now,
-        "exp": now + timedelta(hours=_jwt_expiry_hours()),
+        "exp": now + timedelta(hours=hours),
     }
     return jwt.encode(payload, _jwt_secret(), algorithm="HS256")
+
+
+def _mcp_token_expiry_days():
+    try:
+        days = int(os.getenv("MCP_TOKEN_EXPIRES_DAYS", "30"))
+    except ValueError:
+        days = 30
+    return max(1, min(days, 365))
 
 
 def _clean_address(raw):
@@ -347,6 +356,28 @@ def login():
             "message": "Logged in successfully.",
             "token": _create_token(user),
             "user": _public_user(user),
+        }
+    )
+
+
+@auth_bp.post("/mcp-token")
+@token_required
+def mcp_token():
+    """Issue a long-lived bearer token for connecting an external MCP client.
+
+    The MCP server accepts the same JWTs as the website, so the token only
+    identifies the user; every tool call still runs as that user with their
+    saved diet, allergen, budget and address rules.
+    """
+    days = _mcp_token_expiry_days()
+    expires_at = datetime.now(timezone.utc) + timedelta(days=days)
+    token = _create_token(g.current_user, expires_hours=days * 24)
+    return jsonify(
+        {
+            "token": token,
+            "token_type": "Bearer",
+            "expires_at": expires_at.isoformat(),
+            "expires_in_days": days,
         }
     )
 

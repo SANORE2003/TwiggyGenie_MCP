@@ -502,6 +502,9 @@ export default function Home() {
             <a href="#restaurants" className="transition hover:text-orange-600">
               Restaurants
             </a>
+            <Link to="/connect" className="transition hover:text-orange-600">
+              Connect apps
+            </Link>
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-3">

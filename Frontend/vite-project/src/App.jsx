@@ -14,6 +14,7 @@ import GenieChat from './components/GenieChat.jsx'
 import Home from './components/Home.jsx'
 import Landing from './components/Landing.jsx'
 import Login from './components/Login.jsx'
+import McpConnect from './components/McpConnect.jsx'
 import OrderConfirmation from './components/OrderConfirmation.jsx'
 import Profile from './components/Profile.jsx'
 import Register from './components/Register.jsx'
@@ -106,6 +107,8 @@ function App() {
                 <Route path="/cart" element={<RequireCompleteProfile><Cart /></RequireCompleteProfile>} />
                 <Route path="/checkout" element={<RequireCompleteProfile><Checkout /></RequireCompleteProfile>} />
                 <Route path="/profile" element={<Profile />} />
+                <Route path="/connect" element={<McpConnect />} />
+                <Route path="/mcp" element={<Navigate to="/connect" replace />} />
                 <Route path="/orders/:orderId" element={<OrderConfirmation />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />

@@ -103,3 +103,11 @@ export function resetAgentSession(token, conversationId) {
     body: { conversation_id: conversationId },
   })
 }
+
+export function fetchMcpInfo(token) {
+  return request('/api/agent/mcp-info', { token })
+}
+
+export function createMcpToken(token) {
+  return request('/api/auth/mcp-token', { method: 'POST', token })
+}
