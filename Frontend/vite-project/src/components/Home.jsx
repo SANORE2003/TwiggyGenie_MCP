@@ -37,6 +37,7 @@ const DIET_FILTERS = [
 
 const FREE_DELIVERY_THRESHOLD = 500
 const PAGE_SIZE = 24
+const RESTAURANT_PAGE_SIZE = 24
 const SEARCH_PAGE_SIZE = 600
 const MAX_SUGGESTIONS = 24
 
@@ -131,6 +132,40 @@ function relevanceScore(dish, phrase) {
   return 0
 }
 
+function restaurantSearchTokens(query) {
+  return String(query || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token && !SEARCH_STOP_WORDS.has(token))
+}
+
+function restaurantMatchesSearch(restaurant, terms) {
+  if (!terms.length) return true
+  const text = [
+    restaurant.name,
+    restaurant.city,
+    restaurant.cuisine,
+    restaurant.description,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+  return terms.every((term) => text.includes(term))
+}
+
+function restaurantRelevanceScore(restaurant, phrase) {
+  if (!phrase) return 0
+  const name = String(restaurant.name || '').toLowerCase()
+  const cuisine = String(restaurant.cuisine || '').toLowerCase()
+  const city = String(restaurant.city || '').toLowerCase()
+  if (name === phrase) return 5
+  if (name.startsWith(phrase)) return 4
+  if (name.includes(phrase)) return 3
+  if (cuisine.includes(phrase)) return 2
+  if (city.includes(phrase)) return 1
+  return 0
+}
+
 function CloseIcon({ className = 'h-4 w-4' }) {
   return (
     <svg
@@ -179,6 +214,10 @@ export default function Home() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const [restaurantQuery, setRestaurantQuery] = useState('')
+  const [visibleRestaurantCount, setVisibleRestaurantCount] = useState(
+    RESTAURANT_PAGE_SIZE,
+  )
 
   const pageRef = useRef(null)
   const searchWrapRef = useRef(null)
@@ -261,14 +300,46 @@ export default function Home() {
     : visibleCount
   const visibleDishes = filteredDishes.slice(0, effectiveLimit)
 
-  const featuredRestaurants = useMemo(() => {
-    const rows = [...restaurants].sort((a, b) => {
+  const trimmedRestaurantQuery = restaurantQuery.trim()
+  const hasRestaurantQuery = trimmedRestaurantQuery.length > 0
+  const restaurantTerms = useMemo(
+    () => restaurantSearchTokens(restaurantQuery),
+    [restaurantQuery],
+  )
+
+  const filteredRestaurants = useMemo(() => {
+    const rows = restaurants.filter((restaurant) =>
+      restaurantMatchesSearch(restaurant, restaurantTerms),
+    )
+    const phrase = restaurantTerms.join(' ')
+    rows.sort((a, b) => {
+      if (phrase) {
+        const scoreDiff =
+          restaurantRelevanceScore(b, phrase) - restaurantRelevanceScore(a, phrase)
+        if (scoreDiff) return scoreDiff
+      }
       const aLocal = deliveryCity && a.city === deliveryCity ? 1 : 0
       const bLocal = deliveryCity && b.city === deliveryCity ? 1 : 0
       return bLocal - aLocal || b.rating - a.rating
     })
-    return rows.slice(0, 8)
-  }, [restaurants, deliveryCity])
+    return rows
+  }, [restaurants, restaurantTerms, deliveryCity])
+
+  const effectiveRestaurantLimit = hasRestaurantQuery
+    ? Math.max(visibleRestaurantCount, restaurants.length)
+    : visibleRestaurantCount
+  const visibleRestaurants = filteredRestaurants.slice(0, effectiveRestaurantLimit)
+  const remainingRestaurants = filteredRestaurants.length - visibleRestaurants.length
+
+  const handleRestaurantQueryChange = (event) => {
+    setRestaurantQuery(event.target.value)
+    setVisibleRestaurantCount(RESTAURANT_PAGE_SIZE)
+  }
+
+  const clearRestaurantQuery = () => {
+    setRestaurantQuery('')
+    setVisibleRestaurantCount(RESTAURANT_PAGE_SIZE)
+  }
 
   // Only category/diet changes replay the grid wave; typing in search keeps results steady.
   const gridKey = `${category}|${diet}`
@@ -521,14 +592,6 @@ export default function Home() {
               Hi, {firstName}
             </Link>
 
-            <button
-              type="button"
-              onClick={logout}
-              className="btn-press rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:px-4 sm:py-2.5 sm:text-sm"
-            >
-              Log out
-            </button>
-
             <Link
               to="/cart"
               aria-label={`Cart, ${totalItems} ${totalItems === 1 ? 'item' : 'items'}`}
@@ -545,6 +608,14 @@ export default function Home() {
                 </span>
               )}
             </Link>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="btn-press rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:px-4 sm:py-2.5 sm:text-sm"
+            >
+              Log out
+            </button>
           </div>
         </div>
       </header>
@@ -1211,18 +1282,77 @@ export default function Home() {
                   Kitchens near you
                 </p>
                 <h2 className="mt-2 text-3xl font-black tracking-tight text-stone-900 sm:text-4xl">
-                  Top restaurants
+                  All restaurants
                 </h2>
               </div>
               <p className="max-w-sm text-sm text-stone-500 sm:text-right">
                 {deliveryCity
-                  ? `Top-rated kitchens in ${deliveryCity} and across our six cities.`
-                  : 'Handpicked kitchens across six cities, open late and cooking fresh.'}
+                  ? `Browse every kitchen in ${deliveryCity} and across all six cities, or search by name, cuisine or city.`
+                  : 'Browse every kitchen across all six cities, or search by name, cuisine or city.'}
+              </p>
+            </div>
+
+            <div
+              data-reveal
+              className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <form
+                role="search"
+                onSubmit={(event) => event.preventDefault()}
+                className="relative w-full max-w-xl"
+              >
+                <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-stone-400">
+                  <SearchIcon className="h-4 w-4" />
+                </span>
+                <input
+                  type="text"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  spellCheck="false"
+                  value={restaurantQuery}
+                  onChange={handleRestaurantQueryChange}
+                  placeholder="Search all restaurants, cuisines or cities..."
+                  aria-label="Search all restaurants"
+                  className="w-full rounded-2xl border border-orange-100 bg-white py-3 pl-11 pr-11 text-sm text-stone-800 shadow-sm placeholder:text-stone-400 focus:border-orange-300 focus:outline-none focus:ring-2 focus:ring-orange-200/60"
+                />
+                {restaurantQuery && (
+                  <button
+                    type="button"
+                    onClick={clearRestaurantQuery}
+                    aria-label="Clear restaurant search"
+                    title="Clear restaurant search"
+                    className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-stone-400 transition hover:bg-orange-50 hover:text-orange-600"
+                  >
+                    <CloseIcon />
+                  </button>
+                )}
+              </form>
+
+              <p className="text-xs font-medium text-stone-500 sm:text-sm">
+                {catalogLoading ? (
+                  'Loading all restaurants...'
+                ) : (
+                  <>
+                    Showing{' '}
+                    <strong className="font-bold text-stone-800">
+                      {visibleRestaurants.length}
+                    </strong>{' '}
+                    of{' '}
+                    <strong className="font-bold text-stone-800">
+                      {filteredRestaurants.length}
+                    </strong>{' '}
+                    {filteredRestaurants.length === 1 ? 'restaurant' : 'restaurants'}
+                    {hasRestaurantQuery
+                      ? ` matching "${trimmedRestaurantQuery}"`
+                      : ' across all cities'}
+                  </>
+                )}
               </p>
             </div>
 
             <div data-reveal-grid className="mt-9 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-              {featuredRestaurants.map((restaurant) => (
+              {visibleRestaurants.map((restaurant) => (
                 <div key={restaurant.id} data-reveal-item className="h-full">
                   <TiltCard maxTilt={6} glare className="group h-full rounded-3xl">
                     <article className="h-full overflow-hidden rounded-3xl border border-orange-100 bg-white shadow-[0_14px_30px_-18px_rgba(154,52,18,0.45)] transition-shadow duration-300 hover:shadow-[0_30px_50px_-22px_rgba(234,88,12,0.42)]">
@@ -1291,7 +1421,45 @@ export default function Home() {
                   </TiltCard>
                 </div>
               ))}
+
+              {!catalogLoading && filteredRestaurants.length === 0 && (
+                <div className="col-span-full rounded-3xl border border-dashed border-orange-200 bg-white/70 px-6 py-14 text-center">
+                  <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-orange-100 text-orange-500 shadow-inner">
+                    <SearchIcon className="h-6 w-6" />
+                  </span>
+                  <h3 className="mt-3 text-lg font-bold text-stone-900">
+                    No restaurants match your search
+                  </h3>
+                  <p className="mt-1 text-sm text-stone-500">
+                    Try another restaurant name, cuisine or city.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={clearRestaurantQuery}
+                    className="btn-press mt-5 rounded-full bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-stone-800"
+                  >
+                    Clear restaurant search
+                  </button>
+                </div>
+              )}
             </div>
+
+            {!catalogLoading && remainingRestaurants > 0 && (
+              <div className="mt-10 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleRestaurantCount((count) => count + RESTAURANT_PAGE_SIZE)
+                  }
+                  className="btn-press rounded-full bg-stone-900 px-6 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-stone-800"
+                >
+                  Show more restaurants ({remainingRestaurants} remaining)
+                </button>
+                <p className="text-xs text-stone-400">
+                  Showing {visibleRestaurants.length} of {filteredRestaurants.length}
+                </p>
+              </div>
+            )}
           </div>
         </section>
       </main>

@@ -592,13 +592,6 @@ export default function Cart() {
                   </span>
                   Hi, {firstName}
                 </span>
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="btn-press rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:px-4 sm:py-2.5 sm:text-sm"
-                >
-                  Log out
-                </button>
               </div>
             ) : (
               <div className="flex items-center gap-1.5 sm:gap-2">
@@ -631,6 +624,16 @@ export default function Cart() {
                 </span>
               )}
             </Link>
+
+            {user && (
+              <button
+                type="button"
+                onClick={logout}
+                className="btn-press rounded-full border border-orange-100 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600 shadow-sm transition hover:border-orange-300 hover:text-orange-600 sm:px-4 sm:py-2.5 sm:text-sm"
+              >
+                Log out
+              </button>
+            )}
           </div>
         </div>
       </header>
