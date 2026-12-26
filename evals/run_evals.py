@@ -740,7 +740,7 @@ def write_summary_md(report, path: Path):
         "",
         "## Summary",
         "",
-        "| Metric | Intents (25) | Derived HV | All cases |",
+        f"| Metric | Intents ({report['summary']['intent_cases']['cases']}) | Derived HV | All cases |",
         "| --- | ---: | ---: | ---: |",
     ]
 

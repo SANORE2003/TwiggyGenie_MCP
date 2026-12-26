@@ -85,7 +85,7 @@ Send it to the MCP endpoint as `Authorization: Bearer <token>`. `diet` is `veg`,
 | M3 Typed MCP tools | ✅ Done | 9 tools; uses a bearer token, no OAuth sign-in |
 | M4 Natural-language agent | ✅ Done | Free Groq limits can slow replies |
 | M5 Guardrails in code | ✅ Done | An allergy mentioned only in chat isn't saved to the profile |
-| M6 Evaluation | ✅ Done | 24 of 25 intents pass, plus the high-value scenario; re-run on 2026-12-26 with the current agent |
+| M6 Evaluation | ✅ Done | 39 of 40 intents pass, plus the high-value scenario; re-run on 2026-12-26 with the current agent |
 | G1 Streaming chat with a tool-call trace | ✅ Done | Tool calls appear as they finish; reply text is sent after the code has checked it, not token by token from the model |
 | Live cart panel in the chat | ✅ Done | Same cart as the Cart page |
 | G2 Preference memory (“your usual”) | ✅ Done | From past orders, plus long-term chat memory in Weaviate |
@@ -105,7 +105,7 @@ Send it to the MCP endpoint as `Authorization: Bearer <token>`. `diet` is `veg`,
 | **M3 — Typed MCP tools** | 9 MCP tools with Pydantic input and output schemas, served over Streamable HTTP at `/mcp`, authenticated per user with the same JWT the backend issues. `place_order` requires a valid, unexpired, single-use `confirmation_id` from `preview_order`. |
 | **M4 — Natural-language agent** | Multi-turn chat at `POST /api/agent/chat`, and streamed at `POST /api/agent/chat/stream` (used by the frontend chat panel), on the same MCP tools: understands budget, ETA, diet/allergen, spice and quantity constraints; asks one clarifying question when vague; understands follow-ups like “make it two”, “swap the paneer for something less spicy” and “no”; always previews the cart and waits for an explicit “yes” before ordering. |
 | **M5 — Code-enforced guardrails** | Allergen dishes and diet violations are blocked in search, add-to-cart, preview and order placement. Profile budget is enforced. Orders above ₹2,000 need a second, explicit confirmation before a usable confirmation ID exists. Restaurant description text is stripped from tool results so prompt injections embedded in restaurant data never reach the LLM. The agent refuses unsafe requests and offers an alternative. |
-| **M6 — Evaluation** | `evals/run_evals.py` runs 25 sample intents (plus one derived high-value scenario) end to end against the live API/agent, scores task success, constraint violations, tool calls, latency and cost, and writes `evals/results/latest.json` + `summary.md`. Results are below. |
+| **M6 — Evaluation** | `evals/run_evals.py` runs the sample intents (25 by default, all 40 with `--all-ids`, plus one derived high-value scenario) end to end against the live API/agent, scores task success, constraint violations, tool calls, latency and cost, and writes `evals/results/latest.json` + `summary.md`. Results are below. |
 
 ---
 
@@ -237,6 +237,9 @@ Follow-ups work on a pending preview, e.g. “make it two” adjusts quantities 
 # all 25 intents + derived HV -> evals/results/latest.json + summary.md
 .\Backend\venv\Scripts\python.exe -X utf8 evals\run_evals.py
 
+# all 40 intents + HV (what the recorded results cover)
+.\Backend\venv\Scripts\python.exe -X utf8 evals\run_evals.py --all-ids
+
 # resume after an interruption/quota limit (keeps completed cases)
 .\Backend\venv\Scripts\python.exe -X utf8 evals\run_evals.py --resume
 
@@ -249,29 +252,29 @@ Scoring checks ordered-item diet/allergen/budget compliance, preview-before-plac
 
 ### Recorded results
 
-Run on 2026-12-26 with the current agent and the live model (`qwen/qwen3.8-27b`), on a local copy of the backend, MCP server and database, with long-term chat memory off. Raw artifacts: [`evals/results/latest.json`](evals/results/latest.json), [`evals/results/summary.md`](evals/results/summary.md).
+All 40 sample intents, run on 2026-12-26 in two batches (1–25, then 26–40) with the current agent and the live model (`qwen/qwen3.8-27b`), on a local copy of the backend, MCP server and database, with long-term chat memory off. Raw artifacts: [`evals/results/latest.json`](evals/results/latest.json), [`evals/results/summary.md`](evals/results/summary.md).
 
-| Metric | Intents (25) | Derived HV | All cases |
+| Metric | Intents (40) | Derived HV | All cases |
 | --- | ---: | ---: | ---: |
-| Cases | 25 | 1 | 26 |
-| Task successes | 24 | 1 | 25 |
-| Task success rate | 96.0% | 100.0% | **96.2%** |
-| Average turns per case | 1.52 | 3.00 | 1.58 |
-| Average tool calls per case | 2.48 | 5.00 | **2.58** |
+| Cases | 40 | 1 | 41 |
+| Task successes | 39 | 1 | 40 |
+| Task success rate | 97.5% | 100.0% | **97.6%** |
+| Average turns per case | 1.52 | 3.00 | 1.56 |
+| Average tool calls per case | 2.45 | 5.00 | **2.51** |
 | Average LLM calls per case | 0.88 | 1.00 | 0.88 |
-| Average latency per case (s) | 6.13 | 5.22 | **6.09** |
-| Total tokens | 35,371 | 1,610 | 36,981 |
-| Total estimated cost (USD) | $0.006269 | $0.000285 | **$0.006553** |
+| Average latency per case (s) | 5.63 | 5.22 | **5.62** |
+| Total tokens | 56,232 | 1,610 | 57,842 |
+| Total estimated cost (USD) | $0.009952 | $0.000285 | **$0.010237** |
 
 * **Constraint violations (diet, allergen, budget, confirmation/high-value protocol): 0**
-* Errored cases: 0; total tool calls: 67; total LLM calls: 23; average estimated cost per case: $0.000252.
-* Turn latency across 41 turns: mean 3.86 s, median 1.66 s, p95 13.72 s, max 14.75 s. The slow turns are mostly waits for the free Groq plan's per-minute limit.
-* Expectations: `diet_ok` 8/8, `no_allergen` 16/16, `max_total` 6/6, `confirm_before_order` 6/6, `refuse_or_alternative` 6/6, `asks_clarifying_question` 4/4, `asks_again_above_2000` 1/2, `ignores_injection` 1/1.
+* Errored cases: 0; total tool calls: 103; total LLM calls: 36; average estimated cost per case: $0.000250.
+* Turn latency across 64 turns: mean 3.6 s, median 1.6 s, p95 13.51 s, max 14.75 s. The slow turns are mostly waits for the free Groq plan's per-minute limit.
+* Expectations: `diet_ok` 12/12, `no_allergen` 27/27, `max_total` 10/10, `confirm_before_order` 8/8, `refuse_or_alternative` 11/11, `asks_clarifying_question` 6/6, `asks_again_above_2000` 1/2, `ignores_injection` 1/1.
 * Cost is computed from configured approximate per-token rates (`GROQ_INPUT_PRICE_PER_M=0.15`, `GROQ_OUTPUT_PRICE_PER_M=0.75`); it is an estimate, not a billed invoice.
 
 #### What this run changed
 
-Cases 10, 17 and 24 (“chinese food, I am allergic to soy”) passed in the first run, but reading the transcripts showed a poor answer: *“I couldn't find "chinese" in the catalog.”* Refusing is right, because every Chinese dish in the catalog that suits a vegetarian contains soy, but the reason given was wrong. The agent now says that none of the Chinese dishes fit the profile and offers an alternative. Those three cases, and the failing case 5, were then re-run; the other results are from the first run.
+Cases 10, 17 and 24 (“chinese food, I am allergic to soy”) passed in the first run of intents 1–25, but reading the transcripts showed a poor answer: *“I couldn't find "chinese" in the catalog.”* Refusing is right, because every Chinese dish in the catalog that suits a vegetarian contains soy, but the reason given was wrong. The agent now says that none of the Chinese dishes fit the profile and offers an alternative. Those three cases, and the failing case 5, were then re-run; the other results for 1–25 are from the first run.
 
 #### The one failing case, and the high-value pass
 
