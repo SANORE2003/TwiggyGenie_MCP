@@ -1,12 +1,13 @@
 import json
 import math
 import os
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request
 from pymongo.errors import PyMongoError
 
 from auth import _clean_address, get_db, token_required
@@ -359,6 +360,62 @@ def list_orders():
         return _error("Database unavailable. Please try again.", 503)
 
     return jsonify({"orders": orders})
+
+
+STREAM_SECONDS = 600  # the client reconnects after this
+STREAM_HEARTBEAT = 15
+
+
+def _order_events(db, user_id):
+    """Server-Sent Events: one `order` event each time an order's status changes."""
+    seen = {}
+    snapshot = True  # the first pass reports where things stand, not a change
+    started = last_write = time.monotonic()
+    yield ": connected\n\n"
+    while time.monotonic() - started < STREAM_SECONDS:
+        try:
+            recent = list(
+                db.orders.find(
+                    {
+                        "user_id": user_id,
+                        "created_at": {"$gte": datetime.now(timezone.utc) - timedelta(hours=1)},
+                    }
+                )
+                .sort("created_at", -1)
+                .limit(10)
+            )
+        except PyMongoError:
+            recent = None
+        for order in reversed(recent or []):
+            order_id, timing = str(order["_id"]), public_timing(order)
+            if seen.get(order_id) == timing["status"]:
+                continue
+            seen[order_id] = timing["status"]
+            event = {
+                "id": order_id,
+                "status": timing["status"],
+                "eta_seconds": timing["eta_seconds"],
+                "snapshot": snapshot,
+            }
+            yield f"event: order\ndata: {json.dumps(event)}\n\n"
+            last_write = time.monotonic()
+        if recent is not None:
+            snapshot = False
+        if time.monotonic() - last_write > STREAM_HEARTBEAT:
+            yield ": ping\n\n"  # also how a closed browser tab is noticed
+            last_write = time.monotonic()
+        time.sleep(1)
+
+
+@orders_bp.get("/stream")
+@token_required
+def stream_orders():
+    """Push live status changes of the user's orders to the chat."""
+    return Response(
+        _order_events(get_db(), g.current_user["_id"]),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @orders_bp.get("/<order_id>")

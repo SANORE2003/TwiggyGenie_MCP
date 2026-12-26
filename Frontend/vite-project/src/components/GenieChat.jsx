@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
+import { useCart } from '../context/useCart.js'
 import { isProfileComplete } from '../lib/profileStatus.js'
-import { agentChat, resetAgentSession } from '../lib/api.js'
+import { agentChat, fetchUsual, resetAgentSession, streamOrderUpdates } from '../lib/api.js'
 import { ArrowIcon } from './icons.jsx'
 
 const CHIPS = [
@@ -24,31 +25,41 @@ const TOOL_LABELS = {
   cancel_order: 'Cancelled order',
 }
 
-function greeting(user) {
+const LIVE_STATUS_TEXT = {
+  ACCEPTED: '✅ The restaurant accepted your order',
+  PREPARING: '👨‍🍳 The kitchen is preparing your order',
+  OUT_FOR_DELIVERY: '🛵 Your rider is on the way with order',
+  DELIVERED: '🎉 Delivered! Enjoy your meal. Order',
+  CANCELLED: '❌ Cancelled: order',
+}
+
+function liveStatusText({ id, status, eta_seconds: eta }) {
+  const text = `${LIVE_STATUS_TEXT[status]} #${id.slice(-6).toUpperCase()}.`
+  if (status === 'DELIVERED' || status === 'CANCELLED' || !(eta > 0)) return text
+  const minutes = Math.ceil(eta / 60)
+  return `${text} About ${minutes} minute${minutes === 1 ? '' : 's'} to go.`
+}
+
+/** Only shown when something blocks the chat; otherwise the user speaks first. */
+function openingMessages(user) {
   if (!user) {
-    return {
+    return [{
       id: `hello-${Date.now()}`,
       bot: true,
       text: 'Hi! I’m Twiggy Genie 🧞 Log in to chat and place an order — I’ll always show you the bill and wait for your yes before ordering.',
       action: { label: 'Log in to chat', page: 'login' },
-    }
+    }]
   }
   if (!isProfileComplete(user)) {
     const first = user.name?.trim().split(/\s+/)[0] || 'Foodie'
-    return {
+    return [{
       id: `hello-${Date.now()}`,
       bot: true,
       text: `Hi ${first}! Before I can take an order, please complete your food profile — delivery address, diet, allergens and a default budget.`,
       action: { label: 'Complete profile', page: 'profile' },
-    }
+    }]
   }
-  const first = user.name?.trim().split(/\s+/)[0] || 'Foodie'
-  const diet = user.diet ? ` I’ll follow your ${user.diet} diet and saved allergens.` : ''
-  return {
-    id: `hello-${Date.now()}`,
-    bot: true,
-    text: `Hi ${first}! I’m Twiggy Genie 🧞 Tell me what you’re craving — for example "veg dinner under ₹300" or "order 10 paneer biryanis".${diet} I’ll always show the full bill and wait for your yes before placing anything.`,
-  }
+  return []
 }
 
 let msgSeq = 0
@@ -56,14 +67,65 @@ const nextId = () => `m${Date.now()}-${(msgSeq += 1)}`
 
 export default function GenieChat({ onNavigate }) {
   const { user, token } = useAuth()
+  const { cart, applyCartChange } = useCart()
   const navigate = useNavigate()
 
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [msgs, setMsgs] = useState(() => [greeting(user)])
+  const [msgs, setMsgs] = useState(() => openingMessages(user))
   const [conversationId, setConversationId] = useState(null)
+  const [unread, setUnread] = useState(0)
+  const [usual, setUsual] = useState(null)
   const end = useRef(null)
+  const openRef = useRef(open)
+
+  useEffect(() => {
+    openRef.current = open
+  }, [open])
+
+  // Live order tracking: the server pushes each status change into the chat.
+  useEffect(() => {
+    if (!token) return undefined
+    const controller = new AbortController()
+    const known = new Map()
+    streamOrderUpdates(token, {
+      signal: controller.signal,
+      onOrder: (order) => {
+        const before = known.get(order.id)
+        known.set(order.id, order.status)
+        if (before === order.status || !LIVE_STATUS_TEXT[order.status]) return
+        if (before === undefined && order.snapshot) return
+        const finished = order.status === 'DELIVERED' || order.status === 'CANCELLED'
+        setMsgs((prev) => [
+          ...prev,
+          { id: nextId(), bot: true, text: liveStatusText(order), order: finished ? null : { id: order.id } },
+        ])
+        if (!openRef.current) setUnread((count) => count + 1)
+      },
+    })
+    return () => controller.abort()
+  }, [token])
+
+  // Preference memory: a shortcut for the dish this user orders most.
+  useEffect(() => {
+    if (!token || !open) return undefined
+    let stale = false
+    fetchUsual(token)
+      .then((data) => {
+        if (!stale) setUsual(data.usual)
+      })
+      .catch(() => {
+        /* the shortcut is optional */
+      })
+    return () => {
+      stale = true
+    }
+  }, [token, open])
+
+  const chips = usual
+    ? [{ label: `⭐ ${usual.times > 1 ? 'Your usual' : 'Last time'}: ${usual.name}`, prompt: 'Add my usual' }, ...CHIPS]
+    : CHIPS
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
@@ -80,7 +142,7 @@ export default function GenieChat({ onNavigate }) {
     if (busy) return
     const previous = conversationId
     setConversationId(null)
-    setMsgs([greeting(user)])
+    setMsgs(openingMessages(user))
     setText('')
     if (token && previous) {
       try {
@@ -120,7 +182,11 @@ export default function GenieChat({ onNavigate }) {
       const data = await agentChat(token, {
         conversation_id: conversationId || undefined,
         message: input,
+        cart: Object.entries(cart).map(([id, qty]) => ({ id, qty })),
       })
+      if (Array.isArray(data.cart)) {
+        applyCartChange(cart, Object.fromEntries(data.cart.map(({ id, qty }) => [id, qty])))
+      }
       setConversationId(data.conversation_id || conversationId)
       if (data.placed_order?.id) {
         window.dispatchEvent(new CustomEvent('twiggy:order-placed'))
@@ -218,6 +284,13 @@ export default function GenieChat({ onNavigate }) {
 
           {/* ===== Messages ===== */}
           <div className="genie-log-bg genie-log-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
+            {msgs.length === 0 && (
+              <p className="px-6 py-10 text-center text-[13px] leading-relaxed text-stone-400">
+                Ask about any dish, price or restaurant, or say “add masala dosa”.
+                Nothing is ordered until you ask for it.
+              </p>
+            )}
+
             {msgs.map((m) => (
               <div
                 key={m.id}
@@ -305,7 +378,7 @@ export default function GenieChat({ onNavigate }) {
           {/* ===== Composer ===== */}
           <div className="border-t border-orange-100 bg-white/95 px-3 pb-3 pt-2.5 backdrop-blur">
             <div className="genie-chips mb-2 flex gap-1.5 overflow-x-auto pb-1">
-              {CHIPS.map((chip) => (
+              {chips.map((chip) => (
                 <button
                   key={chip.prompt}
                   type="button"
@@ -326,7 +399,7 @@ export default function GenieChat({ onNavigate }) {
                 autoFocus
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={token ? 'Order biryani, veg under 200, "make it two"…' : 'Log in to order with the Genie…'}
+                placeholder={token ? 'Ask a question or add a dish…' : 'Log in to order with the Genie…'}
                 aria-label="Message"
                 maxLength={2000}
                 disabled={busy}
@@ -352,13 +425,24 @@ export default function GenieChat({ onNavigate }) {
         <button
           type="button"
           className={`genie-fab grid place-items-center text-white ${open ? 'is-open' : ''}`}
-          onClick={() => setOpen(!open)}
-          aria-label={open ? 'Close chat' : 'Ask the Genie'}
+          onClick={() => {
+            setOpen(!open)
+            setUnread(0)
+          }}
+          aria-label={open ? 'Close chat' : unread ? `Ask the Genie, ${unread} new order updates` : 'Ask the Genie'}
           aria-expanded={open}
         >
           <span className="genie-fab-icon text-[26px] leading-none drop-shadow-[0_2px_2px_rgba(120,20,10,.35)]">
             {open ? '✕' : '🧞'}
           </span>
+          {!open && unread > 0 && (
+            <span
+              className="absolute -right-1 -top-1 z-10 grid h-6 min-w-6 place-items-center rounded-full border-2 border-white bg-stone-900 px-1 text-[11px] font-bold text-white"
+              aria-hidden="true"
+            >
+              {unread}
+            </span>
+          )}
         </button>
       </div>
     </div>

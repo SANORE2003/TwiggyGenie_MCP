@@ -32,7 +32,7 @@ from orders import (
     MAX_QTY_PER_ITEM,
     TAX_RATE,
 )
-from simulator import CANCELLED, PLACED, sync_order
+from simulator import CANCELLABLE_STATUSES, CANCELLED, sync_order
 
 commerce_bp = Blueprint("commerce", __name__, url_prefix="/api")
 DATA_DIR = Path(__file__).resolve().parent / "twiggy_genie_v1"
@@ -741,11 +741,11 @@ def cancel(order_id):
     if order is None:
         return _error("Order not found.", 404)
     order = sync_order(get_db(), order)
-    if order.get("status") != PLACED:
+    if order.get("status") not in CANCELLABLE_STATUSES:
         return _error("This order can no longer be cancelled.", 409)
     now = datetime.now(timezone.utc)
     result = get_db().orders.update_one(
-        {"_id": order["_id"], "user_id": user_id, "status": {"$in": [PLACED, "placed"]}},
+        {"_id": order["_id"], "user_id": user_id, "status": {"$in": list(CANCELLABLE_STATUSES)}},
         {
             "$set": {"status": CANCELLED, "status_updated_at": now},
             "$push": {"status_history": {"status": CANCELLED, "at": now}},

@@ -146,7 +146,7 @@ fresh preview and waits for a final yes before `place_order`.
 | `preview_order` | Prices the cart and returns a single-use, 10-minute `confirmation_id`; above ₹2,000 returns `requires_reconfirmation=true` until re-run with `confirm_high_value=true` |
 | `place_order` | Places the order; **requires** a valid, unexpired `confirmation_id` from `preview_order` (and the second confirmation for high-value orders) |
 | `track_order` | Current status/lifecycle of one of the user's orders: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`) |
-| `cancel_order` | Cancel an order that is still `PLACED` |
+| `cancel_order` | Cancel an order that is not yet out for delivery (`PLACED`, `ACCEPTED` or `PREPARING`) |
 
 All tools have typed input **and** output schemas and run as the token's user.
 

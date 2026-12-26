@@ -60,6 +60,19 @@ export function CartProvider({ children }) {
 
   const clearCart = useCallback(() => setCart({}), [])
 
+  /** Apply what the Genie changed, keeping edits made while it was replying. */
+  const applyCartChange = useCallback((before, after) => {
+    setCart((prev) => {
+      const next = { ...prev }
+      for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        const qty = (prev[id] || 0) + (after[id] || 0) - (before[id] || 0)
+        if (qty > 0) next[id] = qty
+        else delete next[id]
+      }
+      return next
+    })
+  }, [])
+
   const items = useMemo(
     () =>
       Object.entries(cart)
@@ -91,8 +104,9 @@ export function CartProvider({ children }) {
       decrementItem,
       removeItem,
       clearCart,
+      applyCartChange,
     }),
-    [cart, items, totalItems, subtotal, addItem, decrementItem, removeItem, clearCart],
+    [cart, items, totalItems, subtotal, addItem, decrementItem, removeItem, clearCart, applyCartChange],
   )
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>

@@ -320,7 +320,8 @@ export default function OrderConfirmation() {
         : 'Heading to your address'
   const paymentLabel =
     PAYMENT_LABELS[order.payment_method || 'cod'] || PAYMENT_LABELS.cod
-  const canCancel = currentStatus === 'PLACED'
+  // Same rule as the server: cancellable until the rider leaves the kitchen.
+  const canCancel = ['PLACED', 'ACCEPTED', 'PREPARING'].includes(currentStatus)
 
   return (
     <div
@@ -389,7 +390,7 @@ export default function OrderConfirmation() {
             className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-stone-500 sm:text-base"
           >
             {tracking.cancelled
-              ? 'This order was cancelled before the kitchen started preparing it, so you will not be charged.'
+              ? 'This order was cancelled before it left the kitchen, so you will not be charged.'
               : 'Your wish has been granted — the kitchen has started cooking. Follow your rider live on the map below.'}
           </p>
 
@@ -753,7 +754,7 @@ export default function OrderConfirmation() {
         )}
         {!canCancel && !tracking.cancelled && tracking.statusKey !== 'delivered' && (
           <p className="mt-3 text-center text-xs text-stone-400">
-            Orders can only be cancelled while they are waiting for the restaurant to accept them.
+            Your order is already on its way, so it can no longer be cancelled.
           </p>
         )}
 

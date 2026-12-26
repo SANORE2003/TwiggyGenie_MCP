@@ -1,0 +1,77 @@
+# Render Blueprint: Render Dashboard > New > Blueprint > pick this repo.
+# Values marked `sync: false` are asked for once, when the Blueprint is created.
+envVarGroups:
+  - name: twiggy-shared
+    envVars:
+      - key: JWT_SECRET_KEY # must be identical in the backend and the MCP server
+        generateValue: true
+      - key: PYTHON_VERSION
+        value: 3.11.9
+
+services:
+  - type: web
+    name: twiggy-backend
+    runtime: python
+    plan: free
+    rootDir: Backend
+    buildCommand: pip install -r requirements.txt
+    # One worker (it runs the order simulator); each open chat holds a thread for live tracking.
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 50 --timeout 120
+    healthCheckPath: /api/health
+    envVars:
+      - fromGroup: twiggy-shared
+      - key: SECRET_KEY
+        generateValue: true
+      - key: MONGO_URI # MongoDB Atlas connection string (localhost does not work on Render)
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: WEAVIATE_URL
+        sync: false
+      - key: WEAVIATE_API_KEY
+        sync: false
+      - key: CORS_ORIGINS # the frontend's address, e.g. https://twiggy-genie.onrender.com
+        sync: false
+      - key: MCP_URL
+        fromService:
+          type: web
+          name: twiggy-mcp
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: ENABLE_EVAL_TOKEN
+        value: "0"
+      - key: FLASK_DEBUG
+        value: "0"
+
+  - type: web
+    name: twiggy-mcp
+    runtime: python
+    plan: free
+    rootDir: MCP
+    buildCommand: pip install -r requirements.txt
+    startCommand: MCP_PORT=$PORT MCP_PUBLIC_URL=$RENDER_EXTERNAL_URL python server.py
+    envVars:
+      - fromGroup: twiggy-shared
+      - key: MCP_HOST
+        value: 0.0.0.0
+      - key: COMMERCE_API_URL
+        fromService:
+          type: web
+          name: twiggy-backend
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: twiggy-genie
+    runtime: static
+    rootDir: Frontend/vite-project
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: twiggy-backend
+          envVarKey: RENDER_EXTERNAL_URL
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

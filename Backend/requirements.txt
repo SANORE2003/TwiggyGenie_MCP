@@ -8,3 +8,8 @@ PyJWT>=2.8
 # Agent: MCP client (Streamable HTTP) + Groq's OpenAI-compatible HTTP API
 mcp>=2.4,<3
 httpx>=0.27
+
+# Chatbot long-term memory (Weaviate Cloud)
+weaviate-client>=4.16,<5
+# Production server (Render/Linux)
+gunicorn>=22; sys_platform != "win32"

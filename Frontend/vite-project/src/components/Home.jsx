@@ -15,6 +15,7 @@ import {
   ArrowIcon,
   CartIcon,
   ClockIcon,
+  MinusIcon,
   PinIcon,
   PlusIcon,
   SearchIcon,
@@ -186,7 +187,7 @@ function CloseIcon({ className = 'h-4 w-4' }) {
 
 export default function Home() {
   const { user, logout } = useAuth()
-  const { cart, totalItems, subtotal, addItem } = useCart()
+  const { cart, totalItems, subtotal, addItem, decrementItem } = useCart()
   const {
     dishes,
     restaurants,
@@ -1201,22 +1202,35 @@ export default function Home() {
                               <p className="text-xl font-extrabold text-stone-900">
                                 ₹{dish.price}
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!requireProfile()) return
-                                  addItem(dish.id)
-                                }}
-                                aria-label={`Add ${dish.name} to cart`}
-                                className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition ${
-                                  qty > 0
-                                    ? 'bg-green-600 text-white shadow-md shadow-green-600/20 hover:bg-green-700'
-                                    : 'bg-orange-500 text-white shadow-md shadow-orange-500/25 hover:bg-orange-600'
-                                }`}
-                              >
-                                <PlusIcon className="h-4 w-4" />
-                                {qty > 0 ? `Added · ${qty}` : 'Add'}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                {qty > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => decrementItem(dish.id)}
+                                    aria-label={`Decrease quantity of ${dish.name}`}
+                                    title="Remove one"
+                                    className="btn-press grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-green-200 bg-green-50 text-green-700 transition hover:border-green-300 hover:bg-green-100"
+                                  >
+                                    <MinusIcon className="h-4 w-4" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!requireProfile()) return
+                                    addItem(dish.id)
+                                  }}
+                                  aria-label={`Add ${dish.name} to cart`}
+                                  className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition ${
+                                    qty > 0
+                                      ? 'bg-green-600 text-white shadow-md shadow-green-600/20 hover:bg-green-700'
+                                      : 'bg-orange-500 text-white shadow-md shadow-orange-500/25 hover:bg-orange-600'
+                                  }`}
+                                >
+                                  <PlusIcon className="h-4 w-4" />
+                                  {qty > 0 ? `Added · ${qty}` : 'Add'}
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </article>

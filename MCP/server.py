@@ -361,7 +361,7 @@ async def track_order(order_id: str) -> TrackOrderOut:
 
 @mcp.tool()
 async def cancel_order(order_id: str) -> CancelOrderOut:
-    """Cancel an order while it is still PLACED."""
+    """Cancel an order that is not yet out for delivery (PLACED, ACCEPTED or PREPARING)."""
     data = await api("POST", f"/api/orders/{order_id}/cancel")
     return CancelOrderOut.model_validate(data)
 
