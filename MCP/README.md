@@ -138,7 +138,7 @@ fresh preview and waits for a final yes before `place_order`.
 
 | Tool | What it does |
 | --- | --- |
-| `search_restaurants` | Search open dishes with query + cuisine, veg/Jain, allergen, prep-time, delivery ETA (prep + travel), price, spice, rating, restaurant and sort filters; each dish includes `eta_minutes`, `travel_minutes`, `distance_km` |
+| `search_restaurants` | Search open dishes with query + cuisine, veg/Jain, allergen, prep-time, delivery ETA (prep + travel), price, spice (`min_spice` / `max_spice`), rating, restaurant and sort filters; each dish includes `eta_minutes`, `travel_minutes`, `distance_km` |
 | `get_menu` | One open restaurant's menu, profile-filtered |
 | `add_to_cart` | Add a dish (blocked if it breaks the user's diet or contains an allergen, if the restaurant is closed, or if it exceeds the profile budget) |
 | `remove_from_cart` | Remove a dish line, or reduce its quantity |

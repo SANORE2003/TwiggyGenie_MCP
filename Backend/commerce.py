@@ -239,6 +239,7 @@ def _wanted(dish, args):
     return (
         dish["price"] <= args.get("max_price", math.inf, type=float)
         and dish.get("spice_level", 0) <= args.get("max_spice", math.inf, type=float)
+        and dish.get("spice_level", 0) >= args.get("min_spice", 0, type=float)
         and dish.get("rating", 0) >= args.get("min_rating", 0, type=float)
     )
 

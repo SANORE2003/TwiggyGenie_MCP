@@ -34,11 +34,12 @@ flowchart TD
 
 ### What happens to one chat message
 
-1. The website sends the message and its current cart to `POST /api/agent/chat`.
+1. The website sends the message and its current cart to `POST /api/agent/chat/stream` (`/api/agent/chat` is the same without streaming).
 2. Messages with one clear meaning ("yes", "2", "make it two", "place the order", "my usual") are handled in code, with no model call.
 3. For anything else, the planner gets the saved profile, the cart, recent chat and matching memories, and returns one plan: answer, add, order, track, refuse and so on.
 4. The executor merges the plan with limits it reads from the text itself (budget, time, quantity, allergens), then calls the MCP tools.
-5. An order always needs a bill preview first and then an explicit "yes". Above ₹2,000 it needs a second "yes".
+5. Each tool call is streamed to the chat as it finishes. The reply text follows once the code has checked it, and the cart panel updates.
+6. An order always needs a bill preview first and then an explicit "yes". Above ₹2,000 it needs a second "yes".
 
 ## Data model
 
@@ -81,6 +82,7 @@ Order status: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVE
 | The agent uses the real MCP server, not internal functions | One set of tools and rules for our chat and for outside clients | Extra network hops on each action |
 | Fixed-meaning replies skip the model | Fast, free, and a "yes" can't be misread | Relies on text patterns, which won't catch every phrasing |
 | Order status is calculated from the time elapsed | Always correct when read, even after a restart | Simulated: no real restaurant or rider is involved |
+| Reply text is streamed after it is checked, not token by token | A reply can never claim an order or cart change that did not happen | The first words appear a little later |
 | Server-Sent Events for live tracking, not WebSockets | Updates only flow one way, and it is plain HTTP | Each open chat holds a server thread and checks MongoDB every second, so this suits a demo, not thousands of users |
 | Weaviate for chat memory only | Finds related things a user said, even in different words | Another service to run; chat still works without it |
 | "Your usual" is a count over past orders | Exact and explainable, with no model involved | Doesn't notice patterns such as time of day |

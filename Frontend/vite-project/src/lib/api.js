@@ -97,6 +97,25 @@ const wait = (ms, signal) =>
     }, { once: true })
   })
 
+/** Reads Server-Sent Events from a fetch response: onEvent(name, data). */
+async function readEvents(response, onEvent) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return
+    buffer += value
+    const events = buffer.split('\n\n')
+    buffer = events.pop()
+    for (const event of events) {
+      const lines = event.split('\n')
+      const name = lines.find((line) => line.startsWith('event: '))?.slice(7)
+      const data = lines.find((line) => line.startsWith('data: '))?.slice(6)
+      if (name && data) onEvent(name, JSON.parse(data))
+    }
+  }
+}
+
 /**
  * Calls `onOrder` for every order event the server pushes, reconnecting until
  * `signal` aborts. Uses fetch because EventSource cannot send the auth header.
@@ -110,19 +129,9 @@ export async function streamOrderUpdates(token, { signal, onOrder }) {
       })
       if (response.status === 401) return
       if (response.ok) {
-        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-        let buffer = ''
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += value
-          const events = buffer.split('\n\n')
-          buffer = events.pop()
-          for (const event of events) {
-            const data = event.split('\n').find((line) => line.startsWith('data: '))
-            if (data) onOrder(JSON.parse(data.slice(6)))
-          }
-        }
+        await readEvents(response, (name, data) => {
+          if (name === 'order') onOrder(data)
+        })
       }
     } catch {
       /* aborted or connection lost: the loop decides whether to retry */
@@ -139,8 +148,34 @@ export function fetchOrders(token) {
   return request('/api/orders', { token })
 }
 
-export function agentChat(token, payload) {
-  return request('/api/agent/chat', { method: 'POST', token, body: payload })
+/** One chat turn. `onTool` and `onText` fire while the Genie is still working. */
+export async function streamAgentChat(token, payload, { onTool, onText }) {
+  let result = null
+  try {
+    const response = await fetch(`${API_URL}/api/agent/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    })
+    if (response.ok) {
+      await readEvents(response, (name, data) => {
+        if (name === 'tool') onTool(data)
+        else if (name === 'text') onText(data.delta)
+        else if (name === 'done') result = data
+      })
+    } else {
+      result = { status: response.status, data: await response.json().catch(() => ({})) }
+    }
+  } catch {
+    result = null
+  }
+  if (!result) {
+    throw new ApiError('The connection was interrupted. Please check your cart and try again.', 0)
+  }
+  if (result.status >= 400) {
+    throw new ApiError(result.data.message || 'Something went wrong. Please try again.', result.status)
+  }
+  return result.data
 }
 
 export function resetAgentSession(token, conversationId) {

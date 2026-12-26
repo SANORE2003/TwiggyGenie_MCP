@@ -237,6 +237,7 @@ async def search_restaurants(
     max_prep_minutes: int | None = None,
     max_eta_minutes: int | None = None,
     max_price: int | None = None,
+    min_spice: int | None = None,
     max_spice: int | None = None,
     min_rating: float | None = None,
     restaurant_id: str | None = None,
@@ -245,8 +246,8 @@ async def search_restaurants(
 ) -> SearchOut:
     """Search open restaurants/dishes. Put only the dish, cuisine, restaurant or city
     name in query. Use filters for veg/non-veg/Jain, allergens, prep time, total
-    delivery ETA (prep + distance-based travel, max_eta_minutes), price, spice,
-    rating and sort order. Closed restaurants are excluded. Each dish includes
+    delivery ETA (prep + distance-based travel, max_eta_minutes), price, spice
+    (1 mild to 5 very hot; min_spice=3 for "something spicy"), rating and sort order. Closed restaurants are excluded. Each dish includes
     eta_minutes, travel_minutes and distance_km from the user's delivery address."""
     data = await api(
         "GET",
@@ -260,6 +261,7 @@ async def search_restaurants(
             max_prep_minutes=max_prep_minutes,
             max_eta_minutes=max_eta_minutes,
             max_price=max_price,
+            min_spice=min_spice,
             max_spice=max_spice,
             min_rating=min_rating,
             restaurant_id=restaurant_id,

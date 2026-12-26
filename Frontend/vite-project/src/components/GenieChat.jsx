@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
 import { useCart } from '../context/useCart.js'
 import { isProfileComplete } from '../lib/profileStatus.js'
-import { agentChat, fetchUsual, resetAgentSession, streamOrderUpdates } from '../lib/api.js'
+import { fetchUsual, resetAgentSession, streamAgentChat, streamOrderUpdates } from '../lib/api.js'
 import { ArrowIcon } from './icons.jsx'
 
 const CHIPS = [
@@ -65,6 +65,90 @@ function openingMessages(user) {
 let msgSeq = 0
 const nextId = () => `m${Date.now()}-${(msgSeq += 1)}`
 
+function ToolChips({ tools }) {
+  if (!tools?.length) return null
+  return (
+    <div className="flex flex-wrap gap-1">
+      {tools.map((tool, index) => (
+        <span
+          key={`${tool.name}-${index}`}
+          title={tool.error || tool.name}
+          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+            tool.blocked
+              ? 'bg-rose-50 text-rose-600'
+              : tool.ok
+                ? 'bg-green-50 text-green-700'
+                : 'bg-stone-100 text-stone-500'
+          }`}
+        >
+          {tool.ok ? '✓' : tool.blocked ? '🛡️' : '⚠'} {TOOL_LABELS[tool.name] || tool.name}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** The live cart: the same cart as the Cart page, updated as the Genie changes it. */
+function CartPanel({ onOpenCart }) {
+  const { items, totalItems, subtotal, addItem, decrementItem } = useCart()
+  const [expanded, setExpanded] = useState(true)
+  const delivery = subtotal >= 500 ? 0 : 40
+  const total = items.length ? subtotal + delivery + Math.round(subtotal * 0.05) : 0
+
+  return (
+    <section className="border-b border-orange-100 bg-orange-50/60 px-4 py-2" aria-label="Your cart">
+      <button
+        type="button"
+        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between text-xs font-bold text-stone-700"
+      >
+        <span>🛒 {totalItems ? `${totalItems} item${totalItems === 1 ? '' : 's'} in your cart` : 'Your cart is empty'}</span>
+        {totalItems > 0 && (
+          <span className="text-orange-700">
+            ₹{total} {expanded ? '▴' : '▾'}
+          </span>
+        )}
+      </button>
+      {expanded && totalItems > 0 && (
+        <>
+          <ul className="genie-log-scroll mt-1.5 max-h-24 space-y-1 overflow-y-auto">
+            {items.map((item) => (
+              <li key={item.id} className="flex items-center gap-2 text-[11.5px] text-stone-600">
+                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                <button
+                  type="button"
+                  onClick={() => decrementItem(item.id)}
+                  aria-label={`Remove one ${item.name}`}
+                  className="grid h-6 w-6 place-items-center rounded-md border border-orange-200 bg-white font-bold text-orange-700"
+                >
+                  −
+                </button>
+                <span className="w-4 text-center font-bold text-stone-800">{item.qty}</span>
+                <button
+                  type="button"
+                  onClick={() => addItem(item.id)}
+                  aria-label={`Add one more ${item.name}`}
+                  className="grid h-6 w-6 place-items-center rounded-md border border-orange-200 bg-white font-bold text-orange-700"
+                >
+                  +
+                </button>
+                <span className="w-12 text-right font-semibold text-stone-800">₹{item.lineTotal}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 flex justify-between text-[10.5px] text-stone-500">
+            <span>Includes {delivery ? `₹${delivery}` : 'free'} delivery and 5% tax</span>
+            <button type="button" onClick={onOpenCart} className="font-bold text-orange-700 underline">
+              Open cart
+            </button>
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function GenieChat({ onNavigate }) {
   const { user, token } = useAuth()
   const { cart, applyCartChange } = useCart()
@@ -75,6 +159,7 @@ export default function GenieChat({ onNavigate }) {
   const [busy, setBusy] = useState(false)
   const [msgs, setMsgs] = useState(() => openingMessages(user))
   const [conversationId, setConversationId] = useState(null)
+  const [draft, setDraft] = useState({ text: '', tools: [] })
   const [unread, setUnread] = useState(0)
   const [usual, setUsual] = useState(null)
   const end = useRef(null)
@@ -129,7 +214,7 @@ export default function GenieChat({ onNavigate }) {
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
-  }, [msgs, open, busy])
+  }, [msgs, open, busy, draft])
 
   const push = (message) => setMsgs((prev) => [...prev, { id: nextId(), ...message }])
 
@@ -177,13 +262,21 @@ export default function GenieChat({ onNavigate }) {
       return
     }
 
+    setDraft({ text: '', tools: [] })
     setBusy(true)
     try {
-      const data = await agentChat(token, {
-        conversation_id: conversationId || undefined,
-        message: input,
-        cart: Object.entries(cart).map(([id, qty]) => ({ id, qty })),
-      })
+      const data = await streamAgentChat(
+        token,
+        {
+          conversation_id: conversationId || undefined,
+          message: input,
+          cart: Object.entries(cart).map(([id, qty]) => ({ id, qty })),
+        },
+        {
+          onTool: (tool) => setDraft((prev) => ({ ...prev, tools: [...prev.tools, tool] })),
+          onText: (delta) => setDraft((prev) => ({ ...prev, text: prev.text + delta })),
+        },
+      )
       if (Array.isArray(data.cart)) {
         applyCartChange(cart, Object.fromEntries(data.cart.map(({ id, qty }) => [id, qty])))
       }
@@ -282,6 +375,8 @@ export default function GenieChat({ onNavigate }) {
             </div>
           </div>
 
+          {token && isProfileComplete(user) && <CartPanel onOpenCart={() => goToPage('cart')} />}
+
           {/* ===== Messages ===== */}
           <div className="genie-log-bg genie-log-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
             {msgs.length === 0 && (
@@ -312,26 +407,7 @@ export default function GenieChat({ onNavigate }) {
                     {m.text}
                   </p>
 
-                  {m.tools?.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {m.tools.map((tool, index) => (
-                        <span
-                          key={`${tool.name}-${index}`}
-                          title={tool.error || tool.name}
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            tool.blocked
-                              ? 'bg-rose-50 text-rose-600'
-                              : tool.ok
-                                ? 'bg-green-50 text-green-700'
-                                : 'bg-stone-100 text-stone-500'
-                          }`}
-                        >
-                          {tool.ok ? '✓' : tool.blocked ? '🛡️' : '⚠'}{' '}
-                          {TOOL_LABELS[tool.name] || tool.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  <ToolChips tools={m.tools} />
 
                   {m.order?.id && (
                     <button
@@ -364,11 +440,20 @@ export default function GenieChat({ onNavigate }) {
                 <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-orange-200 bg-linear-to-br from-orange-100 to-amber-100 text-sm shadow-[0_6px_12px_-8px_rgba(154,52,18,.6),inset_0_1px_0_#fff]" aria-hidden="true">
                   🧞
                 </span>
-                <span className="inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-orange-100 bg-white px-4 py-3 shadow-[0_10px_20px_-14px_rgba(154,52,18,.5),inset_0_1px_0_#fff]">
-                  <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
-                  <span className="genie-dot h-1.5 w-1.5 rounded-full bg-rose-400" />
-                  <span className="genie-dot h-1.5 w-1.5 rounded-full bg-amber-400" />
-                </span>
+                <div className="flex max-w-[82%] flex-col items-start gap-1.5">
+                  {draft.text ? (
+                    <p className="whitespace-pre-line rounded-2xl rounded-bl-md border border-orange-100 bg-white px-3.5 py-2.5 text-[13.5px] leading-relaxed text-stone-700">
+                      {draft.text}
+                    </p>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-orange-100 bg-white px-4 py-3 shadow-[0_10px_20px_-14px_rgba(154,52,18,.5),inset_0_1px_0_#fff]">
+                      <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+                      <span className="genie-dot h-1.5 w-1.5 rounded-full bg-rose-400" />
+                      <span className="genie-dot h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    </span>
+                  )}
+                  <ToolChips tools={draft.tools} />
+                </div>
               </div>
             )}
 

@@ -42,13 +42,24 @@ import json
 import logging
 import math
 import os
+import queue
 import re
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
-from flask import Blueprint, g, jsonify, request
+from flask import (
+    Blueprint,
+    Response,
+    copy_current_request_context,
+    current_app,
+    g,
+    jsonify,
+    request,
+)
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from pymongo.errors import PyMongoError
@@ -1174,6 +1185,19 @@ def _preview_result(pending):
 # ---------------------------------------------------------------------------
 
 
+class _Trace(list):
+    """The tool-call trace; also reports each call as it finishes when streaming."""
+
+    def __init__(self, on_tool=None):
+        super().__init__()
+        self.on_tool = on_tool
+
+    def append(self, entry):
+        super().append(entry)
+        if self.on_tool:
+            self.on_tool(entry)
+
+
 class _MCPTools:
     """Thin wrapper around an initialized MCP ClientSession with call tracing."""
 
@@ -1329,11 +1353,28 @@ def _catalog_matches(query, limit=5):
     return out
 
 
+def _cuisine_blocked_reason(label, profile):
+    """Say so when a whole cuisine conflicts with the profile (e.g. Chinese and soy)."""
+    from commerce import DISHES, LINKS, RESTAURANTS
+
+    def cuisine(dish):
+        return str((RESTAURANTS.get(LINKS.get(dish["id"])) or {}).get("cuisine") or "")
+
+    wanted = str(label or "").strip().lower()
+    dishes = [d for d in DISHES.values() if wanted and cuisine(d).lower() == wanted]
+    if not dishes or not all(blocked_reason(d, profile) for d in dishes):
+        return None
+    avoid = [f"a {profile['diet']} diet"] if profile.get("diet") not in (None, "nonveg") else []
+    if profile.get("allergens"):
+        avoid.append("no " + " or ".join(str(a).replace("_", " ") for a in profile["allergens"]))
+    return f"None of the {cuisine(dishes[0])} dishes on the menu fit your profile ({', '.join(avoid)})."
+
+
 def _catalog_blocked_reason(plan, profile):
     label = plan.get("specific_dish") or plan.get("query") or ""
     matches = _catalog_matches(label, limit=5)
     if not matches:
-        return None
+        return _cuisine_blocked_reason(label, profile)
     reasons = []
     for dish in matches:
         reason = blocked_reason(dish, profile)
@@ -2742,10 +2783,10 @@ async def _run_planned_turn(
 
 async def _run_agent(
     token, user_profile, history, pending_before, message, choices_before=None,
-    cart=None, latest_order_id=None, memory=None,
+    cart=None, latest_order_id=None, memory=None, on_tool=None,
 ):
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
-    trace = []
+    trace = _Trace(on_tool)
     text = str(message or "").strip()
     pending = (
         dict(pending_before)
@@ -2920,8 +2961,6 @@ async def _run_agent(
         if inner is not None:
             raise inner from exc
 
-        from flask import current_app
-
         current_app.logger.exception("Agent MCP/LLM failure")
         detail = str(exc)
         if hasattr(exc, "exceptions") and exc.exceptions:
@@ -2997,6 +3036,68 @@ def _latest_order_id(db, user_id):
 @agent_bp.post("/chat")
 @token_required
 def chat():
+    return _chat_turn()
+
+
+STREAM_WORDS = 3  # words per text event
+
+
+def _sse(event, data):
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@agent_bp.post("/chat/stream")
+@token_required
+def chat_stream():
+    """The same turn as /chat, sent as Server-Sent Events.
+
+    `tool` arrives as each MCP call finishes, `text` carries the reply in pieces
+    and `done` holds the full /chat response. The reply text is only sent once
+    the code has checked it, so unchecked model output never reaches the user.
+    """
+    events = queue.Queue()
+    user = g.current_user
+
+    @copy_current_request_context
+    def work():
+        try:
+            g.current_user = user
+            response = current_app.make_response(
+                _chat_turn(lambda call: events.put(("tool", call)))
+            )
+            events.put(("done", {"status": response.status_code, "data": response.get_json()}))
+        except Exception:
+            current_app.logger.exception("Streaming chat failed")
+            events.put(
+                ("done", {"status": 500, "data": {"message": "The Genie ran into a problem. Please try again."}})
+            )
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def generate():
+        while True:
+            try:
+                event, data = events.get(timeout=10)
+            except queue.Empty:
+                yield ": ping\n\n"
+                continue
+            if event == "done":
+                words = re.findall(r"\S+\s*", str(data["data"].get("reply") or ""))
+                for start in range(0, len(words), STREAM_WORDS):
+                    yield _sse("text", {"delta": "".join(words[start:start + STREAM_WORDS])})
+                    time.sleep(0.02)
+            yield _sse(event, data)
+            if event == "done":
+                return
+
+    return Response(
+        generate(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _chat_turn(on_tool=None):
     from commerce import _cart_items, _priced
 
     data = request.get_json(silent=True) or {}
@@ -3064,6 +3165,7 @@ def chat():
             _run_agent(
                 auth_token(), profile, history, pending_before, message, choices_before,
                 cart=cart_before, latest_order_id=latest_order_id, memory=memory,
+                on_tool=on_tool,
             )
         )
     except AgentError as exc:
