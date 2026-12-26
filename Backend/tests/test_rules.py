@@ -2,7 +2,10 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from flask import Flask
+
 import agent
+import suggestions
 from guardrails import blocked_reason, diet_ok, has_allergen, over_budget
 from simulator import CANCELLED, status_at
 
@@ -71,6 +74,51 @@ class MessageParsing(unittest.TestCase):
         profile = {"diet": "veg", "allergens": ["soy"]}
         self.assertIn("no soy", agent._catalog_blocked_reason({"query": "chinese"}, profile))
         self.assertIsNone(agent._catalog_blocked_reason({"query": "chinese"}, {"diet": "veg", "allergens": []}))
+
+
+class Suggestions(unittest.TestCase):
+    def test_time_picks_the_meal(self):
+        for hour, slot in ((8, "breakfast"), (13, "lunch"), (17, "evening snack"), (20, "dinner"), (1, "late-night snack")):
+            self.assertEqual(suggestions.slot_at(datetime(2026, 1, 1, hour, tzinfo=suggestions.IST)), slot)
+
+    def test_weather_picks_the_mood(self):
+        self.assertEqual(suggestions.mood_of(26, 63), "rainy")
+        self.assertEqual(suggestions.mood_of(36, 0), "hot")
+        self.assertEqual(suggestions.mood_of(12, 0), "cold")
+        self.assertIsNone(suggestions.mood_of(25, 2))
+
+    def test_only_plain_suggestion_requests_match(self):
+        parse = suggestions.parse_request
+        for text, slot, mood in (
+            ("What should I eat right now?", None, None),
+            ("suggest something for this weather", None, None),
+            ("it's raining, what should I eat?", None, "rainy"),
+            ("suggest something for a hot day", None, "hot"),
+            ("recommend something good for dinner", "dinner", None),
+            ("What’s good for breakfast today?", "breakfast", None),
+        ):
+            self.assertEqual(parse(text), {"slot": slot, "mood": mood}, text)
+        for text in (
+            "something nice", "get me a light jain lunch", "add masala dosa", "suggest something hot",
+            "what should I eat, I am allergic to soy", "suggest a biryani for dinner", "yes", "make it two",
+            "order something for dinner", "where is my order now?", "what did I order today?",
+        ):
+            self.assertIsNone(parse(text), text)
+
+    def test_suggestions_respect_the_profile(self):
+        context = Flask(__name__).app_context()
+        context.push()
+        self.addCleanup(context.pop)
+        for diet in ("veg", "jain", "eggetarian", "nonveg"):
+            for allergens in ([], ["dairy"], ["gluten", "peanut"]):
+                user = {"diet": diet, "allergens": allergens}
+                for slot in suggestions.SLOTS:
+                    for mood in (None, *suggestions.MOODS):
+                        dishes = suggestions.pick_dishes(user, slot, mood, "Pune")
+                        self.assertTrue(dishes, (diet, allergens, slot, mood))
+                        for found in dishes:
+                            self.assertTrue(found["is_open"])
+                            self.assertIsNone(blocked_reason(found, user))
 
 
 if __name__ == "__main__":

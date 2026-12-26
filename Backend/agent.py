@@ -65,6 +65,7 @@ from mcp.client.streamable_http import streamable_http_client
 from pymongo.errors import PyMongoError
 
 import chat_memory
+import suggestions
 from auth import get_db, token_required
 from guardrails import HIGH_VALUE_LIMIT, blocked_reason, diet_ok, has_allergen
 from memory import order_memory
@@ -2048,6 +2049,32 @@ async def _execute_usual(tools, memory, text, asking, choices=None):
     return _reply("\n".join(notes + [_cart_text(cart)]))
 
 
+def _within_budget(profile, max_total=0, in_cart=0):
+    """A filter for dishes whose bill, with what is in the cart, stays in budget."""
+    limits = [int(n) for n in (profile.get("budget"), max_total) if n]
+    return lambda dish: not limits or _order_total(in_cart + int(dish.get("price") or 0)) <= min(limits)
+
+
+def _suggestion_reply(profile, wanted, max_total=0, cart=None):
+    """Dishes for this time of day and weather, as a list to pick from."""
+    in_cart = sum(int(line.get("line_total") or 0) for line in cart or [])
+    found = suggestions.suggest(
+        profile, wanted["slot"], wanted["mood"], _within_budget(profile, max_total, in_cart)
+    )
+    if not found["dishes"]:
+        return _reply(
+            f"I couldn't find anything for {found['slot'].replace('snack', 'snacks')} that fits your profile and budget"
+            f"{' with what is already in your cart' if in_cart else ''}. What would you like instead?"
+        )
+    lines = [suggestions.intro(found)]
+    lines += [_option_line(dish, n) for n, dish in enumerate(found["dishes"], start=1)]
+    lines.append('Reply with a number (e.g. "1") to add it to your cart.')
+    return _reply(
+        "\n".join(lines),
+        choices=_normalize_choices({"label": found["slot"], "quantity": 1, "options": found["dishes"]}),
+    )
+
+
 ORDER_STATUS_TEXT = {
     "PLACED": "has been placed and is waiting for the restaurant to accept it",
     "ACCEPTED": "has been accepted by the restaurant",
@@ -2815,6 +2842,15 @@ async def _run_agent(
             "usage": usage,
         }
 
+    # "What should I eat now?", "suggest something for this weather"
+    wanted = suggestions.parse_request(TOTAL_LIMIT_RE.sub(" ", text))
+    if wanted:
+        return {
+            **_suggestion_reply(user_profile, wanted, _extract_total_limit(text), cart),
+            "tool_calls": [],
+            "usage": usage,
+        }
+
     # The planner is only needed for messages that aren't an explicit yes/no,
     # a known cart follow-up, or a pick from a shown option list. This keeps
     # confirmations/selections deterministic and cheap.
@@ -3239,6 +3275,18 @@ def usual_order():
     except PyMongoError:
         return jsonify({"message": "Database unavailable. Please try again."}), 503
     return jsonify({"usual": usual[0] if usual else None})
+
+
+@agent_bp.get("/suggestion")
+@token_required
+def suggestion():
+    """A dish for this time of day and weather, for the website's suggestion box."""
+    found = suggestions.suggest(g.current_user, fits=_within_budget(g.current_user))
+    if not found["dishes"]:
+        return jsonify({"suggestion": None})
+    why = {key: found[key] for key in ("emoji", "title", "mood", "temperature", "city")}
+    dish = {key: found["dishes"][0].get(key) for key in ("item_id", "name", "price", "rating", "restaurant_name")}
+    return jsonify({"suggestion": {**why, **dish}})
 
 
 @agent_bp.get("/mcp-info")

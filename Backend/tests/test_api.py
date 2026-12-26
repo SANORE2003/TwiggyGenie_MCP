@@ -1,6 +1,7 @@
 """Commerce API tests. They use their own throwaway database and need MongoDB."""
 import os
 import unittest
+from unittest import mock
 
 os.environ["MONGO_DB_NAME"] = "twiggy_genie_unittest"
 os.environ["ENABLE_EVAL_TOKEN"] = "1"
@@ -80,6 +81,24 @@ class CommerceApi(unittest.TestCase):
         self.assertEqual(self.place(user, first["confirmation_id"]).status_code, 409)
         second = self.preview(user, confirm_high_value=True)
         self.assertEqual(self.place(user, second["confirmation_id"]).status_code, 201)
+
+    def test_weather_suggestion_in_the_chat(self):
+        user = self.user(budget=300)
+        rain = {"temperature": 23, "mood": "rainy"}
+        with mock.patch("suggestions.city_weather", return_value=rain):
+            chip = self.http.get("/api/agent/suggestion", headers=user).get_json()["suggestion"]
+            chat = self.http.post(
+                "/api/agent/chat", json={"message": "suggest something for dinner in this weather under 250"}, headers=user
+            ).get_json()
+        self.assertEqual((chip["temperature"], chip["mood"], chip["city"]), (23, "rainy", "Bengaluru"))
+        self.assertEqual(self.add(user, chip["item_id"]).status_code, 200)  # safe for this profile and budget
+        self.http.delete(f"/api/cart/items/{chip['item_id']}", headers=user)
+        self.assertIn("23°C and rainy in Bengaluru", chat["reply"])
+        self.assertIn("for dinner", chat["reply"])
+        self.assertEqual((chat["usage"]["calls"], chat["cart"]), (0, []))  # no model call, nothing added
+        saved = db.agent_sessions.find_one({"_id": chat["conversation_id"]})["choices"]["options"]
+        self.assertTrue(saved)
+        self.assertTrue(all(o["price"] * 1.05 + 40 <= 251 for o in saved))
 
     def test_search_filters(self):
         found = self.http.get(

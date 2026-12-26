@@ -144,6 +144,10 @@ export function fetchUsual(token) {
   return request('/api/agent/usual', { token })
 }
 
+export function fetchSuggestion(token) {
+  return request('/api/agent/suggestion', { token })
+}
+
 export function fetchOrders(token) {
   return request('/api/orders', { token })
 }

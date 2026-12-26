@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
 import { useCart } from '../context/useCart.js'
 import { isProfileComplete } from '../lib/profileStatus.js'
-import { fetchUsual, resetAgentSession, streamAgentChat, streamOrderUpdates } from '../lib/api.js'
+import { fetchSuggestion, fetchUsual, resetAgentSession, streamAgentChat, streamOrderUpdates } from '../lib/api.js'
 import { ArrowIcon } from './icons.jsx'
+import SuggestionBox from './SuggestionBox.jsx'
 
 const CHIPS = [
   { label: '🌿 Veg under ₹250', prompt: 'Order a veg dinner under ₹250' },
@@ -151,8 +152,9 @@ function CartPanel({ onOpenCart }) {
 
 export default function GenieChat({ onNavigate }) {
   const { user, token } = useAuth()
-  const { cart, applyCartChange } = useCart()
+  const { cart, addItem, applyCartChange } = useCart()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
 
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -162,6 +164,9 @@ export default function GenieChat({ onNavigate }) {
   const [draft, setDraft] = useState({ text: '', tools: [] })
   const [unread, setUnread] = useState(0)
   const [usual, setUsual] = useState(null)
+  const [suggestion, setSuggestion] = useState(null)
+  // Which suggestion was closed; a page refresh or the next meal shows the box again.
+  const [closedSuggestion, setClosedSuggestion] = useState(null)
   const end = useRef(null)
   const openRef = useRef(open)
 
@@ -208,9 +213,30 @@ export default function GenieChat({ onNavigate }) {
     }
   }, [token, open])
 
-  const chips = usual
-    ? [{ label: `⭐ ${usual.times > 1 ? 'Your usual' : 'Last time'}: ${usual.name}`, prompt: 'Add my usual' }, ...CHIPS]
-    : CHIPS
+  // A dish for this time of day and the weather in the user's city.
+  useEffect(() => {
+    if (!token || !isProfileComplete(user)) return undefined
+    let stale = false
+    fetchSuggestion(token)
+      .then((data) => {
+        if (!stale) setSuggestion(data.suggestion)
+      })
+      .catch(() => {
+        /* the suggestion is optional */
+      })
+    return () => {
+      stale = true
+    }
+  }, [token, user, open, pathname])
+
+  const chips = [...CHIPS]
+  if (usual) {
+    chips.unshift({ label: `⭐ ${usual.times > 1 ? 'Your usual' : 'Last time'}: ${usual.name}`, prompt: 'Add my usual' })
+  }
+  if (suggestion) {
+    const title = suggestion.title[0].toUpperCase() + suggestion.title.slice(1)
+    chips.unshift({ label: `${suggestion.emoji} ${title}: ${suggestion.name}`, prompt: 'What should I eat right now?' })
+  }
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
@@ -314,6 +340,19 @@ export default function GenieChat({ onNavigate }) {
   }
 
   return (
+    <>
+      {!open && pathname === '/' && suggestion && suggestion.title !== closedSuggestion && isProfileComplete(user) && (
+        <SuggestionBox
+          suggestion={suggestion}
+          onClose={() => setClosedSuggestion(suggestion.title)}
+          onAdd={addItem}
+          onMore={() => {
+            setOpen(true)
+            submit('What should I eat right now?')
+          }}
+          onOpenCart={() => goToPage('cart')}
+        />
+      )}
     <div className="genie-root fixed bottom-4 right-4 z-[1000] flex flex-col items-end gap-3.5 sm:bottom-6 sm:right-6">
       <style>{css}</style>
 
@@ -531,6 +570,7 @@ export default function GenieChat({ onNavigate }) {
         </button>
       </div>
     </div>
+    </>
   )
 }
 

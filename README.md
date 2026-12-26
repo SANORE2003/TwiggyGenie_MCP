@@ -39,7 +39,7 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full diagram, data model and tr
 
 | Path | What it is |
 | --- | --- |
-| `Backend/` | Flask Commerce API (`app.py`, `auth.py`, `commerce.py`, `orders.py`, `guardrails.py`, `simulator.py`, `agent.py`, `memory.py`, `chat_memory.py`) + dataset in `twiggy_genie_v1/` |
+| `Backend/` | Flask Commerce API (`app.py`, `auth.py`, `commerce.py`, `orders.py`, `guardrails.py`, `simulator.py`, `agent.py`, `memory.py`, `chat_memory.py`, `suggestions.py`) + dataset in `twiggy_genie_v1/` |
 | `MCP/` | Typed MCP server (`server.py`) and its docs (`MCP/README.md`) |
 | `Frontend/vite-project/` | React UI: home, profile, cart, checkout, Genie chat, order tracking |
 | `evals/` | End-to-end eval harness (`run_evals.py`) and recorded results (`results/latest.json`, `results/summary.md`) |
@@ -90,8 +90,9 @@ Send it to the MCP endpoint as `Authorization: Bearer <token>`. `diet` is `veg`,
 | Live cart panel in the chat | ✅ Done | Same cart as the Cart page |
 | G2 Preference memory (“your usual”) | ✅ Done | From past orders, plus long-term chat memory in Weaviate |
 | G3 Live tracking in the chat | ✅ Done | Server-Sent Events |
+| Bonus: suggestions by time of day and weather | ✅ Done | Live weather for the user’s city; the time alone is used if the weather service is down. Voice, Hinglish and group orders are not built |
 | Cancel an order | ✅ Done | Until it is out for delivery; the Cart page's own button only shows until the restaurant accepts |
-| Automated tests | ✅ Done | 15 tests in `Backend/tests/`, besides the evaluation script |
+| Automated tests | ✅ Done | 20 tests in `Backend/tests/`, besides the evaluation script |
 | Public hosting | ✅ Done | Website, API and MCP server on Render |
 
 ---
@@ -204,7 +205,8 @@ All tools are typed with Pydantic schemas on both input and output, resolve the 
 4. **Preference memory (`Backend/memory.py`):** past (non-cancelled) orders are ranked by how often each dish was ordered. “My usual”, “my usual from Dosa Cafe 21” and “repeat my last order” work without an LLM call, the chat offers the usual when the user says hi or is undecided, and the planner sees the top dishes when recommending. Dishes that break the current diet or allergens are never suggested.
 5. **Long-term chat memory (`Backend/chat_memory.py`):** what users say about themselves is stored in Weaviate Cloud and the closest matches are given to the planner, so a new chat still knows them. Memory never overrides the saved diet or allergens. “Forget everything about me” deletes it. Set `WEAVIATE_URL` and `WEAVIATE_API_KEY`; without them the chat runs without this memory.
 6. **Live tracking in the chat:** `GET /api/orders/stream` (Server-Sent Events) pushes every order status change to the open chat, with an unread badge when the chat is closed.
-7. **High-value flow (>₹2,000):** first preview shows `requires_reconfirmation=true` and asks again; an explicit yes triggers `preview_order(confirm_high_value=true)` and a fresh preview; only a second explicit yes calls `place_order(confirmation_id)`.
+7. **Time and weather suggestions (`Backend/suggestions.py`):** “What should I eat right now?”, “suggest something for this weather” and “it’s raining, what should I eat?” list up to three dishes to pick from, without an LLM call. India time picks the meal (breakfast, lunch, evening snack, dinner, late night) and the live weather in the user’s city picks the style (rainy: hot and comforting, 32°C or more: light, 18°C or less: hearty). Diet, allergens and budget always apply, and nothing is added until the user picks. The home page shows the top suggestion in a small dialog that can be closed, and the chat has it as a shortcut button. Weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, no API key); only the city’s approximate location is sent.
+8. **High-value flow (>₹2,000):** first preview shows `requires_reconfirmation=true` and asks again; an explicit yes triggers `preview_order(confirm_high_value=true)` and a fresh preview; only a second explicit yes calls `place_order(confirmation_id)`.
 
 Example conversation:
 
@@ -303,6 +305,7 @@ AI tools were used to build this project. The product decisions, feature choices
 | 2026-12-26 | Claude Code | Longer cancel window, “my usual”, live tracking in the chat | Scripted test of every order status and of the pushed updates |
 | 2026-12-26 | Claude Code | Weaviate chat memory and `render.yaml` | Live two-user memory test; Render schema check |
 | 2026-12-26 | Claude Code | Streaming chat, cart panel, minimum-spice filter, automated tests; re-ran the evaluation | Unit tests, a run through the site in a real browser, the evaluation |
+| 2026-12-26 | Claude Code | Time-of-day and weather suggestions | Unit and API tests, live weather, a run in a real browser |
 | 2026-12-26 | Claude Code | Secret scan of the full git history, `ARCHITECTURE.md` and parts of this README | Compared with the code and database |
 
 **AI inside the app:** Groq (`qwen/qwen3.8-27b`) plans and answers chat messages, and Weaviate creates the embeddings for chat memory.
