@@ -37,8 +37,8 @@ services:
           type: web
           name: twiggy-mcp
           envVarKey: RENDER_EXTERNAL_URL
-      - key: ENABLE_EVAL_TOKEN
-        value: "0"
+      - key: ENABLE_EVAL_TOKEN # must stay on: the automated tests call POST /api/eval/token
+        value: "1"
       - key: FLASK_DEBUG
         value: "0"
 

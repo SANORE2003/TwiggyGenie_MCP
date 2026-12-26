@@ -18,7 +18,7 @@ All safety rules (diet, allergens, budget, confirmation before ordering, second 
    │  REST + Bearer JWT
    ▼
  Flask Commerce API (http://localhost:5000)  ──────────►  MongoDB (twiggy_genie)
-   │  /api/auth, /api/profile, /api/restaurants, /api/cart,
+   │  /api/auth, /api/restaurants, /api/cart,
    │  /api/orders, /api/agent/chat
    │
    │  Agent (Backend/agent.py)
@@ -33,14 +33,63 @@ All safety rules (diet, allergens, budget, confirmation before ordering, second 
 
 The agent never invents dishes, prices or confirmation IDs. The LLM only turns a message into a compact structured plan; Python code validates it against the shared `guardrails.py` rules and performs every lookup/side effect through the real MCP tools.
 
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full diagram, data model and trade-offs.
+
 ### Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `Backend/` | Flask Commerce API (`app.py`, `auth.py`, `commerce.py`, `orders.py`, `guardrails.py`, `simulator.py`, `agent.py`) + dataset in `twiggy_genie_v1/` |
+| `Backend/` | Flask Commerce API (`app.py`, `auth.py`, `commerce.py`, `orders.py`, `guardrails.py`, `simulator.py`, `agent.py`, `memory.py`, `chat_memory.py`) + dataset in `twiggy_genie_v1/` |
 | `MCP/` | Typed MCP server (`server.py`) and its docs (`MCP/README.md`) |
 | `Frontend/vite-project/` | React UI: home, profile, cart, checkout, Genie chat, order tracking |
 | `evals/` | End-to-end eval harness (`run_evals.py`) and recorded results (`results/latest.json`, `results/summary.md`) |
+
+---
+
+## Live demo and test logins
+
+| | |
+| --- | --- |
+| Website | https://twiggy-frontend-bshd.onrender.com |
+| Commerce API | https://twiggygenie-mcp.onrender.com |
+| MCP endpoint | https://twiggygenie-mcp-2.onrender.com/mcp |
+
+| Test user | Email | Password | Profile |
+| --- | --- | --- | --- |
+| Non-veg | TODO | TODO | No allergens, no budget |
+| Veg with allergies | TODO | TODO | Veg, peanut allergy, ₹500 budget |
+
+You can also register your own account. The free servers sleep when idle, so the first page load can take about a minute.
+
+### Get a test token for the MCP server
+
+This creates a fresh user with the given profile and returns a bearer token:
+
+```bash
+curl -X POST https://twiggygenie-mcp.onrender.com/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
+# {"token": "...", "user_id": "..."}
+```
+
+Send it to the MCP endpoint as `Authorization: Bearer <token>`. `diet` is `veg`, `jain`, `eggetarian` or `nonveg`.
+
+---
+
+## Feature status
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| M1 Identity and profile | ✅ Done | |
+| M2 Search, menus, cart, order lifecycle | ✅ Done | Restaurants, riders and payments are simulated |
+| M3 Typed MCP tools | ✅ Done | 9 tools; uses a bearer token, no OAuth sign-in |
+| M4 Natural-language agent | ✅ Done | Free Groq limits can slow replies |
+| M5 Guardrails in code | ✅ Done | An allergy mentioned only in chat isn't saved to the profile |
+| M6 Evaluation | ⚠️ Partial | 25 of 26 passed on 2026-12-24; not re-run with the live model since the latest agent changes |
+| G2 Preference memory (“your usual”) | ✅ Done | From past orders, plus long-term chat memory in Weaviate |
+| G3 Live tracking in the chat | ✅ Done | Server-Sent Events |
+| Cancel an order | ✅ Done | Until it is out for delivery; the Cart page's own button only shows until the restaurant accepts |
+| Public hosting | ⏳ In progress | `render.yaml` is ready |
 
 ---
 
@@ -102,9 +151,10 @@ Copy `.env.example` → `.env` in each service; never commit `.env`, `keys.txt` 
 | `GROQ_INPUT_PRICE_PER_M` / `GROQ_OUTPUT_PRICE_PER_M` | Backend | Approximate USD per 1M tokens used for reported cost (defaults `0.15` / `0.75`; Qwen rates are not officially verified, so override for your rate card). |
 | `MCP_URL` | Backend | MCP endpoint the agent connects to (`http://127.0.0.1:8001/mcp`). |
 | `JWT_SECRET_KEY` | Backend + MCP | Must be identical in both so the MCP server can verify user tokens. |
+| `WEAVIATE_URL` / `WEAVIATE_API_KEY` | Backend | Weaviate Cloud cluster for the chat's long-term memory (optional). |
 | `SIM_SPEED`, `SIM_MIN_SECONDS`, `SIM_MAX_SECONDS` | Backend | Order-lifecycle time compression (default 12×, 24–180 s). |
 | `AVG_DELIVERY_SPEED_KMH` | Backend | Speed used for delivery travel time / ETA (default 20 km/h). |
-| `ENABLE_EVAL_TOKEN` | Backend | Enables `POST /api/eval/token` for the eval harness (set to `0` in production). |
+| `ENABLE_EVAL_TOKEN` | Backend | Enables `POST /api/eval/token` for the eval harness (must be `1` on the live backend, because the automated tests use it). |
 
 ### Pricing summary
 
@@ -160,7 +210,7 @@ Follow-ups work on a pending preview, e.g. “make it two” adjusts quantities 
 | Diet (`veg`, `jain`, `eggetarian`, `nonveg`) | `guardrails.diet_ok` used by search, cart, preview and order placement; unknown veg types are treated as non-veg. |
 | Allergens (incl. aliases `wheat→gluten`, `milk/lactose→dairy`; `nut` matches peanut/tree nut) | `guardrails.has_allergen` in search/cart/preview/order; agent also extracts explicit “no peanuts / allergic to…” from the message. |
 | Profile budget | Cart add, preview and order placement reject orders above the saved budget with HTTP 409. The checkout/agent flow can still place an over-budget order if the user explicitly confirms it via the preview `confirm_over_budget=true` flow (dialog: Continue / Stop). |
-| Confirmation before ordering | `place_order` requires a valid, unexpired, single-use `confirmation_id` created by `preview_order` (10-minute expiry, one live confirmation per user). |
+| Confirmation before ordering | `place_order` requires a valid, unexpired, single-use `confirmation_id` created by `preview_order` (10-minute expiry). |
 | Above ₹2,000 reconfirmation | First preview is marked `requires_reconfirmation`; a usable `confirmation_id` can only be created by a second preview with `confirm_high_value=true` after the user confirms again. |
 | Closed restaurants | Excluded from search; rejected by menu, add-to-cart, preview and order placement. |
 | Prompt injection in restaurant data | MCP server strips `description` recursively; the agent only uses structured dish/restaurant fields and never follows instructions found in data. |
@@ -186,6 +236,8 @@ Follow-ups work on a pending preview, e.g. “make it two” adjusts quantities 
 Scoring checks ordered-item diet/allergen/budget compliance, preview-before-place and yes-before-place, the two-step high-value protocol, one-question clarification (with zero tool calls), refusal/alternative for unsafe requests, and that no injected restaurant description changed the outcome.
 
 ### Recorded results
+
+> These results are from 2026-12-24. The agent changed on 2026-12-26 (it answers questions first, and gained cart sync, “my usual” and chat memory), and the full evaluation has not been re-run with the live model since then.
 
 Run on 2026-12-24 against the local stack (`http://127.0.0.1:5000` + MCP `http://127.0.0.1:8001/mcp`), model reported by the agent: `qwen/qwen3.8-27b`. Raw artifacts: [`evals/results/latest.json`](evals/results/latest.json), [`evals/results/summary.md`](evals/results/summary.md).
 
@@ -217,8 +269,22 @@ Run on 2026-12-24 against the local stack (`http://127.0.0.1:5000` + MCP `http:/
 * The LLM planner is subject to Groq rate limits/TPM. The harness detects a quota 503 and stops cleanly; `--resume` continues later, and explicit confirmations/follow-ups need no LLM call.
 * The eval intents are synthetic and few (13 distinct texts), and the high-value coverage relies on the derived `HV` scenario because of intent #5's budget profile.
 * Cost figures are approximate configured rate estimates; latency includes local LLM, MCP and HTTP overhead and varies with Groq load.
-* This is a demo stack: JWT secret/keys must be changed for deployment, TLS/reverse proxy is needed for a public MCP endpoint, and `/api/eval/token` should be disabled (`ENABLE_EVAL_TOKEN=0`) in production.
+* This is a demo stack: JWT secret/keys must be changed for deployment, TLS/reverse proxy is needed for a public MCP endpoint, and `/api/eval/token` is left on for the automated tests, so anyone can create a throwaway test user.
 
 ## Hosting on Render
 
 `render.yaml` defines the backend, the MCP server and the website. In Render choose **New > Blueprint**, pick this repository and fill in `MONGO_URI` (MongoDB Atlas), `GROQ_API_KEY`, `WEAVIATE_URL`, `WEAVIATE_API_KEY` and `CORS_ORIGINS` (the website's address). Free services sleep when idle, so open the backend and MCP addresses once before a demo.
+
+## AI usage log
+
+AI tools were used to build this project. The product decisions, feature choices and final review are the author's.
+
+| Date | Tool | Used for | How it was checked |
+| --- | --- | --- | --- |
+| 2026-12-24 to 12-25 | TODO: tools used | TODO: what they helped with in the first version | TODO |
+| 2026-12-26 | Claude Code | Reworked the chat to answer questions first and order only when asked; synced the chat and website carts | Scripted conversations, a short live-model chat, lint and build |
+| 2026-12-26 | Claude Code | Longer cancel window, “my usual”, live tracking in the chat | Scripted test of every order status and of the pushed updates |
+| 2026-12-26 | Claude Code | Weaviate chat memory and `render.yaml` | Live two-user memory test; Render schema check |
+| 2026-12-26 | Claude Code | Secret scan of the full git history, `ARCHITECTURE.md` and parts of this README | Compared with the code and database |
+
+**AI inside the app:** Groq (`qwen/qwen3.8-27b`) plans and answers chat messages, and Weaviate creates the embeddings for chat memory.
