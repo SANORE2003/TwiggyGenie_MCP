@@ -1831,6 +1831,19 @@ async def _add_selected_option(tools, state, option):
     return _reply(f"Added {quantity} x {name}.\n{_cart_text(cart)}", choices=state)
 
 
+async def _affordable(tools, profile, dishes, quantity):
+    """The dishes that still fit the saved budget next to what is in the cart."""
+    ok, cart = await tools.call("view_cart", {})
+    budget = int(profile.get("budget") or 0)
+    if not ok or not budget:
+        return []
+    subtotal = int((cart or {}).get("subtotal") or 0)
+    return [
+        d for d in dishes
+        if _order_total(subtotal + int(d.get("price") or 0) * quantity) <= budget
+    ]
+
+
 async def _execute_add(tools, plan, profile, message, choices=None, checkout=False):
     """Add every dish the user named; show the bill only when `checkout` is set."""
     wanted = plan.get("items") or []
@@ -1877,8 +1890,9 @@ async def _execute_add(tools, plan, profile, message, choices=None, checkout=Fal
         ranked = sorted(
             dishes, key=lambda d: _candidate_key(d, sub_plan, _profile_city(profile))
         )
-        error = ""
-        for dish in ranked[:4]:
+        error, queue, budget_checked = "", ranked[:4], False
+        while queue:
+            dish = queue.pop(0)
             ok, result = await tools.call(
                 "add_to_cart",
                 {"item_id": dish.get("item_id") or dish.get("id"), "quantity": quantity},
@@ -1889,6 +1903,10 @@ async def _execute_add(tools, plan, profile, message, choices=None, checkout=Fal
                 added.append(f"{quantity} x {dish.get('name')}{where}")
                 break
             error = str(result)
+            if "budget" in error.lower() and not budget_checked:
+                # Go straight to dishes that fit instead of being refused again.
+                budget_checked = True
+                queue = (await _affordable(tools, profile, ranked, quantity))[:4]
         else:
             problems.append(
                 _budget_question(error)
@@ -2294,15 +2312,20 @@ async def _execute_order(tools, plan, profile, message):
     ranked = sorted(
         dishes,
         key=lambda d: _candidate_key(d, plan, _profile_city(profile)),
-    )[:4]
-    last_error = ""
-    for dish in ranked:
+    )
+    last_error, queue, budget_checked = "", ranked[:4], False
+    while queue:
+        dish = queue.pop(0)
         item_id = dish.get("item_id") or dish.get("id")
         ok, added = await tools.call(
             "add_to_cart", {"item_id": item_id, "quantity": quantity}
         )
         if not ok:
             last_error = str(added)
+            if "budget" in last_error.lower() and not budget_checked:
+                # Go straight to dishes that fit instead of being refused again.
+                budget_checked = True
+                queue = (await _affordable(tools, profile, ranked, quantity))[:4]
             continue
         ok, preview = await tools.call("preview_order", {"confirm_high_value": False})
         if not ok:
