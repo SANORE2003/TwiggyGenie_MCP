@@ -17,6 +17,7 @@ flowchart TD
     DB[("MongoDB")]
     GROQ["Groq LLM"]
     WV[("Weaviate Cloud<br/>chat memory")]
+    WEATHER["Open-Meteo<br/>live weather"]
     DATA["Dataset JSON<br/>120 restaurants, 3,000 dishes"]
 
     UI -- "REST + JWT" --> API
@@ -25,6 +26,7 @@ flowchart TD
     EXT -- "Streamable HTTP + JWT" --> MCP
     AGENT -- "plan / answer" --> GROQ
     AGENT -- "recall / save" --> WV
+    AGENT -- "city location only" --> WEATHER
     AGENT -- "Streamable HTTP + JWT" --> MCP
     MCP -- "REST as the same user" --> API
     API --> DB
@@ -40,6 +42,14 @@ flowchart TD
 4. The executor merges the plan with limits it reads from the text itself (budget, time, quantity, allergens), then calls the MCP tools.
 5. Each tool call is streamed to the chat as it finishes. The reply text follows once the code has checked it, and the cart panel updates.
 6. An order always needs a bill preview first and then an explicit "yes". Above ₹2,000 it needs a second "yes".
+
+### How a time and weather suggestion is made
+
+1. The home page asks `GET /api/agent/suggestion` for the suggestion box. In the chat, "What should I eat right now?" runs the same code (`Backend/suggestions.py`).
+2. India time picks the meal: breakfast from 5:00, lunch from 11:00, evening snack from 16:00, dinner from 19:00, late-night snack from 23:00.
+3. The live weather in the user's city picks which of those dishes come first: hot and comforting in rain, light at 32°C or more, hearty at 18°C or less. The weather is kept for 30 minutes per city. If Open-Meteo can't be reached, only the time is used.
+4. Dishes that break the saved diet, allergens or budget, or come from a closed restaurant, are left out. The best-rated ones in the user's city come first.
+5. Nothing is added to the cart until the user picks a dish. No model call is made.
 
 ## Data model
 
@@ -72,6 +82,7 @@ Order status: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVE
 - **Food rules:** diet, allergens, budget and closed restaurants are checked in the API (`guardrails.py`), so they also apply to other MCP clients.
 - **Ordering:** `place_order` needs a single-use `confirmation_id`, which only a preview can create.
 - **Prompt injection:** some restaurant descriptions in the dataset contain planted instructions. The MCP server removes `description` before any model sees the result.
+- **Weather:** only the approximate location of the user's city is sent to Open-Meteo, never the user's address or identity.
 - **Memory:** what a user said in chat can shape suggestions, but it never changes the saved diet or allergens.
 
 ## Trade-offs

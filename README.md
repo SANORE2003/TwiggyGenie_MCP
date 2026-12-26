@@ -85,7 +85,7 @@ Send it to the MCP endpoint as `Authorization: Bearer <token>`. `diet` is `veg`,
 | M3 Typed MCP tools | ✅ Done | 9 tools; uses a bearer token, no OAuth sign-in |
 | M4 Natural-language agent | ✅ Done | Free Groq limits can slow replies |
 | M5 Guardrails in code | ✅ Done | An allergy mentioned only in chat isn't saved to the profile |
-| M6 Evaluation | ✅ Done | 39 of 40 intents pass, plus the high-value scenario; re-run on 2026-12-26 with the current agent |
+| M6 Evaluation | ✅ Done | 39 of 40 intents pass, plus the high-value scenario; re-run on 2026-12-26, before the time and weather suggestions were added |
 | G1 Streaming chat with a tool-call trace | ✅ Done | Tool calls appear as they finish; reply text is sent after the code has checked it, not token by token from the model |
 | Live cart panel in the chat | ✅ Done | Same cart as the Cart page |
 | G2 Preference memory (“your usual”) | ✅ Done | From past orders, plus long-term chat memory in Weaviate |
@@ -205,7 +205,7 @@ All tools are typed with Pydantic schemas on both input and output, resolve the 
 4. **Preference memory (`Backend/memory.py`):** past (non-cancelled) orders are ranked by how often each dish was ordered. “My usual”, “my usual from Dosa Cafe 21” and “repeat my last order” work without an LLM call, the chat offers the usual when the user says hi or is undecided, and the planner sees the top dishes when recommending. Dishes that break the current diet or allergens are never suggested.
 5. **Long-term chat memory (`Backend/chat_memory.py`):** what users say about themselves is stored in Weaviate Cloud and the closest matches are given to the planner, so a new chat still knows them. Memory never overrides the saved diet or allergens. “Forget everything about me” deletes it. Set `WEAVIATE_URL` and `WEAVIATE_API_KEY`; without them the chat runs without this memory.
 6. **Live tracking in the chat:** `GET /api/orders/stream` (Server-Sent Events) pushes every order status change to the open chat, with an unread badge when the chat is closed.
-7. **Time and weather suggestions (`Backend/suggestions.py`):** “What should I eat right now?”, “suggest something for this weather” and “it’s raining, what should I eat?” list up to three dishes to pick from, without an LLM call. India time picks the meal (breakfast, lunch, evening snack, dinner, late night) and the live weather in the user’s city picks the style (rainy: hot and comforting, 32°C or more: light, 18°C or less: hearty). Diet, allergens and budget always apply, and nothing is added until the user picks. The home page shows the top suggestion in a small dialog that can be closed, and the chat has it as a shortcut button. Weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, no API key); only the city’s approximate location is sent.
+7. **Time and weather suggestions (`Backend/suggestions.py`):** “What should I eat right now?”, “suggest something for this weather” and “it’s raining, what should I eat?” list up to three dishes to pick from, without an LLM call. India time picks the meal (breakfast, lunch, evening snack, dinner, late night) and the live weather in the user’s city picks the style (rainy: hot and comforting, 32°C or more: light, 18°C or less: hearty). Diet, allergens and budget always apply, and nothing is added until the user picks. The home page shows the top suggestion (`GET /api/agent/suggestion`) in a small dialog at the bottom left; closing it hides it until the page is refreshed, the next meal time or a change in the weather type. The chat has the same suggestion as a shortcut button. Weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, no API key); only the city’s approximate location is sent.
 8. **High-value flow (>₹2,000):** first preview shows `requires_reconfirmation=true` and asks again; an explicit yes triggers `preview_order(confirm_high_value=true)` and a fresh preview; only a second explicit yes calls `place_order(confirmation_id)`.
 
 Example conversation:
@@ -254,7 +254,7 @@ Scoring checks ordered-item diet/allergen/budget compliance, preview-before-plac
 
 ### Recorded results
 
-All 40 sample intents, run on 2026-12-26 in two batches (1–25, then 26–40) with the current agent and the live model (`qwen/qwen3.8-27b`), on a local copy of the backend, MCP server and database, with long-term chat memory off. Raw artifacts: [`evals/results/latest.json`](evals/results/latest.json), [`evals/results/summary.md`](evals/results/summary.md).
+All 40 sample intents, run on 2026-12-26 in two batches (1–25, then 26–40) with the live model (`qwen/qwen3.8-27b`), on a local copy of the backend, MCP server and database, with long-term chat memory off. The time and weather suggestions were added after this run; none of the 40 intents trigger that code. Raw artifacts: [`evals/results/latest.json`](evals/results/latest.json), [`evals/results/summary.md`](evals/results/summary.md).
 
 | Metric | Intents (40) | Derived HV | All cases |
 | --- | ---: | ---: | ---: |
